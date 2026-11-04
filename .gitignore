@@ -29,3 +29,5 @@ backend/services/spanner/sner_terms.ckpt
 backend/services/spanner/computer_science_idf.json
 backend/services/spanner/roberta-cnki-mlm/model.safetensors
 backend/services/spanner/text2vec-base-chinese/model.safetensors
+# SciBERT 英文术语检测模型权重（已移出 LFS，改从 Release 下载）
+backend/services/scibert-NER-finetuned-improved/model.safetensors
