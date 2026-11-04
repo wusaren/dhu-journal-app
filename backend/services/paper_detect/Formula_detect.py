@@ -11,6 +11,10 @@ from docx.shared import Pt
 from docx.enum.text import WD_PARAGRAPH_ALIGNMENT
 from docx.oxml.ns import qn
 
+try:
+    from .formula_symbol_llm import judge_symbol_definitions_with_llm, judge_symbol_definitions_auto_with_llm
+except ImportError:
+    from formula_symbol_llm import judge_symbol_definitions_with_llm, judge_symbol_definitions_auto_with_llm
 
 def should_skip_check(check_name):
     """
@@ -28,6 +32,232 @@ def should_skip_check(check_name):
 # 全局变量，用于存储当前模块的跳过检测项配置
 _skip_checks_config = []
 
+
+def _get_local_name(tag: str) -> str:
+    if not tag:
+        return ''
+    return tag.split('}')[-1]
+
+
+def _omml_to_linear(elem) -> str:
+    """Best-effort OMML -> linear text.
+
+    Preserve common sub/sup structures so that symbols like k_c or x_i^2 are representable.
+    """
+    if elem is None:
+        return ''
+
+    name = _get_local_name(getattr(elem, 'tag', ''))
+
+    # Text run
+    if name == 't':
+        return (elem.text or '').strip()
+
+    def _first_child_by_name(parent, child_name: str):
+        for c in list(parent):
+            if _get_local_name(getattr(c, 'tag', '')) == child_name:
+                return c
+        return None
+
+    def _children_by_name(parent, child_name: str):
+        return [c for c in list(parent) if _get_local_name(getattr(c, 'tag', '')) == child_name]
+
+    def _get_attr_by_local_name(node, local_name: str) -> str:
+        try:
+            for k, v in getattr(node, 'attrib', {}).items():
+                if isinstance(k, str) and k.endswith(local_name):
+                    return v
+        except Exception:
+            pass
+        return ''
+
+    # Subscript
+    if name == 'sSub':
+        base = _first_child_by_name(elem, 'e')
+        sub = _first_child_by_name(elem, 'sub')
+        base_text = _omml_to_linear(base)
+        sub_text = _omml_to_linear(sub)
+        if base_text and sub_text:
+            return f"{base_text}_{sub_text}"
+        return base_text + sub_text
+
+    # Superscript
+    if name == 'sSup':
+        base = _first_child_by_name(elem, 'e')
+        sup = _first_child_by_name(elem, 'sup')
+        base_text = _omml_to_linear(base)
+        sup_text = _omml_to_linear(sup)
+        if base_text and sup_text:
+            return f"{base_text}^{sup_text}"
+        return base_text + sup_text
+
+    # SubSup
+    if name == 'sSubSup':
+        base = _first_child_by_name(elem, 'e')
+        sub = _first_child_by_name(elem, 'sub')
+        sup = _first_child_by_name(elem, 'sup')
+        base_text = _omml_to_linear(base)
+        sub_text = _omml_to_linear(sub)
+        sup_text = _omml_to_linear(sup)
+        out = base_text
+        if base_text and sub_text:
+            out = f"{out}_{sub_text}"
+        else:
+            out = out + sub_text
+        if out and sup_text:
+            out = f"{out}^{sup_text}"
+        else:
+            out = out + sup_text
+        return out
+
+    # Fraction
+    if name == 'f':
+        num = _first_child_by_name(elem, 'num')
+        den = _first_child_by_name(elem, 'den')
+        num_text = _omml_to_linear(num)
+        den_text = _omml_to_linear(den)
+        if num_text and den_text:
+            return f"({num_text})/({den_text})"
+        return num_text + den_text
+
+    # Radical
+    if name == 'rad':
+        deg = _first_child_by_name(elem, 'deg')
+        e = _first_child_by_name(elem, 'e')
+        deg_text = _omml_to_linear(deg)
+        e_text = _omml_to_linear(e)
+        if deg_text:
+            return f"root({deg_text})({e_text})"
+        return f"sqrt({e_text})" if e_text else ''
+
+    # Function application, e.g. c(ω)
+    if name == 'func':
+        fname = _first_child_by_name(elem, 'fName')
+        e = _first_child_by_name(elem, 'e')
+        fname_text = _omml_to_linear(fname)
+        e_text = _omml_to_linear(e)
+        if fname_text and e_text:
+            return f"{fname_text}({e_text})"
+        return fname_text + e_text
+
+    # Delimiter, e.g. ( ... ), [ ... ]
+    if name == 'd':
+        dpr = _first_child_by_name(elem, 'dPr')
+        e = _first_child_by_name(elem, 'e')
+        inner = _omml_to_linear(e)
+        beg = _get_attr_by_local_name(dpr, 'begChr') if dpr is not None else ''
+        end = _get_attr_by_local_name(dpr, 'endChr') if dpr is not None else ''
+        beg = beg or '('
+        end = end or ')'
+        return f"{beg}{inner}{end}" if inner else f"{beg}{end}"
+
+    # Generic container: concatenate children
+    parts = []
+    for c in list(elem):
+        parts.append(_omml_to_linear(c))
+    return ''.join([p for p in parts if p])
+
+
+def _extract_formula_linear_from_paragraph(paragraph) -> str:
+    """Extract best-effort formula linear text from a paragraph."""
+    try:
+        para_xml = paragraph._element
+        math_elements = para_xml.xpath('.//m:oMath | .//w:oMath | .//oMath')
+        texts = []
+        for math_elem in math_elements:
+            linear = _omml_to_linear(math_elem)
+            if linear:
+                texts.append(linear)
+        if texts:
+            return ' | '.join(texts)
+    except Exception:
+        pass
+
+    return (paragraph.text or '').strip()
+
+
+def _extract_paragraph_text_with_math(paragraph) -> str:
+    """Best-effort paragraph text including inline OMML math.
+
+    Note: python-docx paragraph.text may drop inline equations; this helper keeps order (best-effort)
+    by walking text nodes outside oMath plus oMath elements in document order.
+    """
+    try:
+        para_xml = paragraph._element
+        nodes = para_xml.xpath(
+            './/*[local-name()="oMath" or (local-name()="t" and not(ancestor::*[local-name()="oMath"]) and not(ancestor::*[local-name()="oMathPara"]))]'
+        )
+        parts = []
+        for n in nodes:
+            name = _get_local_name(getattr(n, 'tag', ''))
+            if name == 't':
+                if getattr(n, 'text', None):
+                    parts.append(n.text)
+            elif name == 'oMath':
+                linear = _omml_to_linear(n)
+                if linear:
+                    parts.append(linear)
+        text = ''.join(parts)
+        return re.sub(r'\s+', ' ', (text or '')).strip()
+    except Exception:
+        return (paragraph.text or '').strip()
+
+
+def _extract_candidate_symbols(formula_linear: str) -> list:
+    if not formula_linear:
+        return []
+
+    # Keep letters/greek with optional sub/sup in ASCII form.
+    # Note: This is only for generating candidates; final decision is LLM-only.
+    pattern = re.compile(r'[A-Za-zΑ-Ωα-ω]+(?:_[A-Za-z0-9Α-Ωα-ω]+)?(?:\^[A-Za-z0-9Α-Ωα-ω]+)?')
+    raw = pattern.findall(formula_linear)
+
+    ignore = {
+        'sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'log', 'ln', 'exp',
+        'min', 'max', 'lim', 'sup', 'inf', 'arg', 'det', 'mod'
+    }
+
+    out = []
+    seen = set()
+    for s in raw:
+        if not s:
+            continue
+        if s.lower() in ignore:
+            continue
+        if s.isdigit():
+            continue
+        if s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _is_single_letter_symbol(sym: str) -> bool:
+    if not isinstance(sym, str):
+        return False
+    s = sym.strip()
+    if not s:
+        return False
+    # Treat letter with optional sub/superscripts as a single symbol, e.g. x_1, x_i, x^2, x_0^2
+    return bool(
+        re.fullmatch(r'[A-Za-zΑ-Ωα-ω]', s)
+        or re.fullmatch(r'[A-Za-zΑ-Ωα-ω]_[A-Za-z0-9Α-Ωα-ω]+', s)
+        or re.fullmatch(r'[A-Za-zΑ-Ωα-ω]\^[A-Za-z0-9Α-Ωα-ω]+', s)
+        or re.fullmatch(r'[A-Za-zΑ-Ωα-ω]_[A-Za-z0-9Α-Ωα-ω]+\^[A-Za-z0-9Α-Ωα-ω]+', s)
+        or re.fullmatch(r'[A-Za-zΑ-Ωα-ω]\^[A-Za-z0-9Α-Ωα-ω]+_[A-Za-z0-9Α-Ωα-ω]+', s)
+    )
+
+
+def _get_composite_base_symbol(sym: str) -> str:
+    if not isinstance(sym, str):
+        return ''
+    s = sym.strip()
+    if not s:
+        return ''
+    m = re.match(r'^([A-Za-zΑ-Ωα-ω])\s*\(.*\)$', s)
+    if m:
+        return m.group(1)
+    return ''
 
 """
 === 论文格式检测系统 - 公式检测器 ===
@@ -108,15 +338,25 @@ def detect_font_for_run(run, paragraph=None):
 
     font_size = font_size if font_size is not None else 12.0
 
-    is_bold = font_source.bold if font_source.bold is not None else False
-    is_italic = font_source.italic if font_source.italic is not None else False
-    if run and run.font:
-        is_bold = run.font.bold if run.font.bold is not None else is_bold
-        is_italic = run.font.italic if run.font.italic is not None else is_italic
+    # 加粗检测 - 优先直接格式，直接格式为None时使用样式格式
+    if run and run.font and run.font.bold is not None:
+        is_bold = run.font.bold
+    elif paragraph and paragraph.style and paragraph.style.font and paragraph.style.font.bold is not None:
+        is_bold = paragraph.style.font.bold
+    else:
+        is_bold = False
     
-    # 确保返回明确的布尔值，而不是None
-    is_bold = bool(is_bold) if is_bold is not None else False
-    is_italic = bool(is_italic) if is_italic is not None else False
+    # 斜体检测 - 优先直接格式，直接格式为None时使用样式格式
+    if run and run.font and run.font.italic is not None:
+        is_italic = run.font.italic
+    elif paragraph and paragraph.style and paragraph.style.font and paragraph.style.font.italic is not None:
+        is_italic = paragraph.style.font.italic
+    else:
+        is_italic = False
+    
+    # 确保返回明确的布尔值
+    is_bold = bool(is_bold)
+    is_italic = bool(is_italic)
 
     return font_size, font_name, is_bold, is_italic, {}
 
@@ -154,6 +394,66 @@ def get_font_size(pt_size, tpl=None):
 
 # ---------- 公式检测核心函数 ----------
 
+def _has_equation_number_at_end(text):
+    """判断段落末尾是否有公式编号（如 (1) 或 （1））。"""
+    if not text:
+        return False
+    return bool(re.search(r'[\(（]\s*\d+\s*[\)）]\s*$', text.strip()))
+
+def _get_non_math_text_from_paragraph(paragraph) -> str:
+    """Extract non-math text (w:t outside any oMath) from a paragraph.
+
+    This is used to distinguish inline math in body sentences from standalone equation paragraphs.
+    """
+    try:
+        para_xml = paragraph._element
+        # Any text node that is not within an OMML container.
+        t_nodes = para_xml.xpath('.//*[local-name()="t" and not(ancestor::*[local-name()="oMath"]) and not(ancestor::*[local-name()="oMathPara"]) ]')
+        parts = []
+        for n in t_nodes:
+            if getattr(n, 'text', None):
+                parts.append(n.text)
+        return ''.join(parts)
+    except Exception:
+        return (getattr(paragraph, 'text', None) or '')
+
+def _is_pure_formula_paragraph(paragraph, text: str, has_math_object: bool) -> bool:
+    """Return True if a paragraph is essentially a display equation paragraph.
+
+    Rule (user requirement): only when the paragraph is all-math (allowing trailing equation number and tabs/spaces).
+    """
+    if not has_math_object:
+        return False
+
+    non_math_text = (_get_non_math_text_from_paragraph(paragraph) or '')
+    t = non_math_text.replace('\u00A0', ' ')
+    # Remove common equation number patterns at end, e.g. (1), （1）, (1-2)
+    t = re.sub(r'[\(（]\s*\d+(?:\s*[-–]\s*\d+)?\s*[\)）]\s*$', '', t).strip()
+    # Remove tabs and whitespace
+    t = re.sub(r'[\t\s]+', '', t)
+
+    # If any letters (English/Chinese) remain, it is not a pure formula paragraph.
+    if re.search(r'[A-Za-z\u4e00-\u9fff]', t):
+        return False
+
+    # Otherwise, allow only digits/punctuation (rare) or empty.
+    return True
+
+def _looks_like_body_sentence(text):
+    """启发式判断：文本更像正文句子，而不是独立公式段落。"""
+    if not text:
+        return False
+    t = text.strip()
+    # 正文句子通常更长，包含多个英文单词，并以句号/分号等结尾
+    words = re.findall(r'[A-Za-z]{2,}', t)
+    if len(t) >= 60 and len(words) >= 6:
+        if re.search(r'[\.;:]\s*$', t):
+            return True
+        # 即使没以标点结尾，只要明显是解释性语句也算正文
+        if re.search(r'\b(where|which|that|is|are|was|were|the)\b', t, flags=re.IGNORECASE):
+            return True
+    return False
+
 def identify_formula_paragraphs(doc):
     """
     识别真正的Word公式段落
@@ -161,10 +461,10 @@ def identify_formula_paragraphs(doc):
     """
     formula_paragraphs = []
     
-    for paragraph in doc.paragraphs:
-        # 跳过空段落
-        if not paragraph.text.strip():
-            continue
+    for para_idx, paragraph in enumerate(doc.paragraphs):
+        # 注意：段落 text 可能为空，但仍可能包含 Office Math（纯公式段落）。
+        raw_text = (paragraph.text or '')
+        text = raw_text.strip()
             
         # 1. 优先检查是否包含Office Math对象（最可靠的指标）
         has_math_object = False
@@ -184,6 +484,10 @@ def identify_formula_paragraphs(doc):
                 math_object_count = len(math_elements)
         except Exception:
             pass
+        
+        # 跳过真正的空段落（无文本且无数学对象）
+        if (not text) and (not has_math_object):
+            continue
         
         # 2. 检查是否包含公式样式的制表位设置
         has_formula_tab_stops = False
@@ -233,7 +537,7 @@ def identify_formula_paragraphs(doc):
             pass
         
         # 3. 获取段落文本（用于后续处理）
-        text = paragraph.text.strip()
+        # text 已在前面预先计算，避免 paragraph.text 为空导致误跳过
         
         # 4. 检查段落样式名称（如果应用了公式样式）
         has_formula_style = False
@@ -249,22 +553,16 @@ def identify_formula_paragraphs(doc):
         is_formula_paragraph = False
         confidence_score = 0
         
-        # 最高优先级：包含Office Math对象
-        if has_math_object:
+        # 用户要求：只要一个段落中全是公式，才认为是公式（允许尾部公式编号、空白、制表符）。
+        # 因此：必须含数学对象，并且段落的“非公式文本”在去掉编号后不得包含正文文字。
+        if has_math_object and _is_pure_formula_paragraph(paragraph, text, has_math_object):
             is_formula_paragraph = True
             confidence_score = 10
-        # 次高优先级：有公式制表位设置
-        elif has_formula_tab_stops:
-            is_formula_paragraph = True
-            confidence_score = 8
-        # 第三优先级：应用了公式样式
-        elif has_formula_style:
-            is_formula_paragraph = True
-            confidence_score = 6
-        
+
         if is_formula_paragraph:
             formula_paragraphs.append({
                 'paragraph': paragraph,
+                'paragraph_index': para_idx,
                 'has_math_object': has_math_object,
                 'math_object_count': math_object_count,
                 'has_formula_tab_stops': has_formula_tab_stops,
@@ -684,7 +982,7 @@ def check_doc_with_template(doc_path, template_identifier, skip_checks=None):
         doc_path: 文档路径
         template_identifier: 模板标识符
         skip_checks: 要跳过的检测项列表，如 ['font_size', 'bold']
-    返回完整的检查报告
+    返回 {'ok': bool, 'errors': []}
     """
     # 设置全局跳过检测项配置
     global _skip_checks_config
@@ -701,25 +999,22 @@ def check_doc_with_template(doc_path, template_identifier, skip_checks=None):
         formula_paragraphs = identify_formula_paragraphs(doc)
         
         # 初始化报告
-        report = {
-            'formula_detection': {'ok': True, 'messages': []},
-            'summary': [],
-            'details': {
-                'total_paragraphs': len(doc.paragraphs),
-                'formula_paragraphs_count': len(formula_paragraphs),
-                'formula_paragraphs': []
-            }
-        }
+        report = {'ok': True, 'errors': []}
         
         if not formula_paragraphs:
-            report['formula_detection']['ok'] = False
-            report['formula_detection']['messages'].append("未检测到公式段落")
-            report['summary'].append("文档中未找到符合公式格式的段落")
+            report['ok'] = False
+            report['errors'].append({
+                'type': 'error',
+                'page_number': 'N/A',
+                'description': '未检测到公式段落',
+                'suggestion': '建议：使用Word的"插入→公式"功能创建公式',
+                'text_snippet': 'N/A'
+            })
             return report
         
         # 检查每个公式段落
-        all_formulas_ok = True
-        
+        explained_symbols = set()
+
         for i, formula_para in enumerate(formula_paragraphs):
             paragraph = formula_para['paragraph']
             
@@ -765,63 +1060,164 @@ def check_doc_with_template(doc_path, template_identifier, skip_checks=None):
             else:
                 text_preview = para_text
             
-            # 添加段落信息
-            para_info = {
-                'index': i + 1,
-                'text_preview': text_preview[:150] + ('...' if len(text_preview) > 150 else ''),
-                'has_math_object': formula_para['has_math_object'],
-                'math_object_count': formula_para['math_object_count'],
-                'has_formula_tab_stops': formula_para['has_formula_tab_stops'],
-                'has_formula_style': formula_para['has_formula_style'],
-                'confidence_score': formula_para['confidence_score'],
-                'format_check': para_report
-            }
+            # 获取段落索引
+            doc_para_idx = formula_para.get('paragraph_index', None)
+            if doc_para_idx is None:
+                try:
+                    doc_para_idx = doc.paragraphs.index(paragraph)
+                except Exception:
+                    doc_para_idx = None
             
-            report['details']['formula_paragraphs'].append(para_info)
+            page_number = f"段落{doc_para_idx + 1}" if isinstance(doc_para_idx, int) else 'N/A'
+            formula_prefix = formula_number if formula_number else f"公式{i + 1}"
             
+            # 检查公式格式
             if not para_report['ok']:
-                all_formulas_ok = False
-                report['formula_detection']['ok'] = False
+                report['ok'] = False
+                # 直接将messages转换为具体的error对象
+                for msg in para_report['messages']:
+                    # 分析消息类型，生成具体建议
+                    if '制表位问题' in msg:
+                        # 检查具体的制表位问题
+                        if '未检测到制表位' in msg:
+                            suggestion = '建议：使用Word的"段落→制表位"功能添加制表位（20字符居中对齐，40字符右对齐）'
+                        elif '制表位数量不足' in msg:
+                            suggestion = '建议：添加缺失的制表位，确保有居中和右对齐两个制表位'
+                        elif '对齐方式错误' in msg:
+                            suggestion = '建议：调整制表位对齐方式（第一个制表位应为居中对齐，第二个应为右对齐）'
+                        elif '制表符使用不足' in msg or '没有使用制表符' in msg:
+                            suggestion = '建议：在公式前按Tab键跳到居中位置，在公式后按Tab键跳到右对齐位置'
+                        else:
+                            suggestion = '建议：使用Word的"段落→制表位"功能设置正确的制表位（20字符居中，40字符右对齐）'
+                    elif '未检测到Office Math对象' in msg:
+                        suggestion = '建议：使用Word的"插入→公式"功能创建公式，而不是手动输入'
+                    elif '字体问题' in msg:
+                        # 检查具体的字体问题
+                        if '公式内容字体' in msg:
+                            suggestion = '建议：将公式内容的字体改为Cambria Math'
+                        elif '公式编号字体' in msg:
+                            suggestion = '建议：将公式编号的字体改为Times New Roman'
+                        elif '字体大小' in msg:
+                            suggestion = '建议：将字体大小调整为小四号（12pt）'
+                        else:
+                            suggestion = '建议：确保公式使用Cambria Math字体，编号使用Times New Roman字体，字体大小为小四号（12pt）'
+                    else:
+                        suggestion = '建议：按照模板要求调整公式格式'
+                    
+                    report['errors'].append({
+                        'type': 'error',
+                        'page_number': page_number,
+                        'description': f"{formula_prefix} - {msg}",
+                        'suggestion': suggestion,
+                        'text_snippet': text_preview[:150] + ('...' if len(text_preview) > 150 else '')
+                    })
+
+            # 符号说明检测（LLM）
+            if not should_skip_check('symbol_definition'):
+                formula_linear = _extract_formula_linear_from_paragraph(paragraph)
                 
-                # 添加具体的错误信息
-                header = f"公式段落 {i + 1} 格式问题："
-                report['formula_detection']['messages'].append(header)
-                for msg in para_report['messages']:
-                    report['formula_detection']['messages'].append(f"  - {msg}")
-            else:
-                # 添加成功信息
-                success_msg = f"公式段落 {i + 1} 格式正确"
-                report['formula_detection']['messages'].append(success_msg)
-                for msg in para_report['messages']:
-                    if "检查通过" in msg or "正确" in msg:
-                        report['formula_detection']['messages'].append(f"  - {msg}")
-        
-        # 生成总结
-        if all_formulas_ok:
-            summary_msg = template.get('messages', {}).get('formula_complete_ok', 
-                                                         f"所有 {len(formula_paragraphs)} 个公式段落格式检查通过")
-            report['summary'].append(summary_msg)
-        else:
-            failed_count = sum(1 for para in report['details']['formula_paragraphs'] 
-                             if not para['format_check']['ok'])
-            summary_msg = f"发现 {failed_count} 个公式段落格式问题，共检查 {len(formula_paragraphs)} 个公式段落"
-            report['summary'].append(summary_msg)
-        
-        # 添加检测统计
-        stats_msg = f"检测统计：共 {report['details']['total_paragraphs']} 个段落，识别出 {len(formula_paragraphs)} 个可能的公式段落"
-        report['summary'].append(stats_msg)
+                before_text = ''
+                after_text = ''
+                
+                if isinstance(doc_para_idx, int):
+                    before_parts = []
+                    for k in range(2, 0, -1):
+                        idx = doc_para_idx - k
+                        if idx >= 0:
+                            t = _extract_paragraph_text_with_math(doc.paragraphs[idx])
+                            if t:
+                                before_parts.append(t)
+                    after_parts = []
+                    for k in range(1, 3):
+                        idx = doc_para_idx + k
+                        if idx < len(doc.paragraphs):
+                            t = _extract_paragraph_text_with_math(doc.paragraphs[idx])
+                            if t:
+                                after_parts.append(t)
+
+                    before_text = "\n".join(before_parts)
+                    after_text = "\n".join(after_parts)
+
+                llm_result = judge_symbol_definitions_auto_with_llm(
+                    formula_text=formula_linear,
+                    context_before=before_text,
+                    context_after=after_text,
+                    already_explained_symbols=sorted(explained_symbols),
+                )
+
+                if llm_result.get('status') == 'ok':
+                    candidate_symbols = llm_result.get('extracted_symbols', [])
+                    newly_explained_symbols = llm_result.get('newly_explained_symbols', [])
+                    suspected_explained_symbols = llm_result.get('suspected_explained_symbols', [])
+                    missing_symbols = llm_result.get('missing_symbols', [])
+                    
+                    for s in newly_explained_symbols:
+                        explained_symbols.add(s)
+
+                    # Template rule: symbols should be single-letter.
+                    # 1) Only single-letter missing symbols are treated as errors.
+                    suspected_explained_symbols = [s for s in (suspected_explained_symbols or []) if isinstance(s, str) and s]
+                    missing_all = [s for s in list(missing_symbols or []) if s not in suspected_explained_symbols]
+                    missing_single = [s for s in missing_all if _is_single_letter_symbol(s)]
+                    missing_composite = [s for s in missing_all if s and (not _is_single_letter_symbol(s))]
+                    missing_symbols = missing_single
+
+                    # 2) Any composite symbol is a warning (whether explained or not).
+                    explained_in_this_formula = [s for s in (candidate_symbols or []) if s and s not in missing_all]
+                    composite_explained = [s for s in explained_in_this_formula if not _is_single_letter_symbol(s)]
+                    composite_warn = []
+                    for cs in composite_explained:
+                        base = _get_composite_base_symbol(cs)
+                        if base and (base not in explained_symbols):
+                            composite_warn.append(f"{cs}（未单独说明 {base}）")
+                    
+                    if composite_warn:
+                        report['errors'].append({
+                            'type': 'warning',
+                            'page_number': page_number,
+                            'description': f"{formula_prefix} - 复合符号已说明但未单独说明基符号: {', '.join(composite_warn)}",
+                            'suggestion': '建议：在首次使用复合符号前，先说明基符号的含义',
+                            'text_snippet': text_preview[:150] + ('...' if len(text_preview) > 150 else '')
+                        })
+                    
+                    if missing_composite:
+                        report['errors'].append({
+                            'type': 'warning',
+                            'page_number': page_number,
+                            'description': f"{formula_prefix} - 复合符号未说明: {', '.join(missing_composite)}",
+                            'suggestion': '建议：说明复合符号的含义',
+                            'text_snippet': text_preview[:150] + ('...' if len(text_preview) > 150 else '')
+                        })
+
+                    # 添加缺失符号错误
+                    if missing_symbols:
+                        report['ok'] = False
+                        report['errors'].append({
+                            'type': 'error',
+                            'page_number': page_number,
+                            'description': f"{formula_prefix} - 符号首次出现未说明: {', '.join(missing_symbols)}",
+                            'suggestion': '建议：在公式前或后的段落中说明符号含义（如"where x is..."）',
+                            'text_snippet': text_preview[:150] + ('...' if len(text_preview) > 150 else '')
+                        })
+                else:
+                    report['ok'] = False
+                    report['errors'].append({
+                        'type': 'error',
+                        'page_number': page_number,
+                        'description': f"{formula_prefix} - 符号说明检测失败: {llm_result.get('message', '未知错误')}",
+                        'suggestion': '建议：检查公式格式和符号说明',
+                        'text_snippet': text_preview[:150] + ('...' if len(text_preview) > 150 else '')
+                    })
         
         # 检查公式编号连续性
         formula_numbers = []
-        for para_info in report['details']['formula_paragraphs']:
-            # 从文本预览中提取编号
-            text_preview = para_info['text_preview']
-            
-            # 查找编号模式
-            number_matches = re.findall(r'\((\d+)\)', text_preview)
+        for i, formula_para in enumerate(formula_paragraphs):
+            paragraph = formula_para['paragraph']
+            para_text = paragraph.text.strip()
+            number_matches = re.findall(r'\((\d+)\)', para_text)
             if number_matches:
                 try:
-                    formula_numbers.append(int(number_matches[-1]))  # 取最后一个匹配的编号
+                    formula_numbers.append(int(number_matches[-1]))
                 except ValueError:
                     pass
         
@@ -831,20 +1227,24 @@ def check_doc_with_template(doc_path, template_identifier, skip_checks=None):
             expected_numbers = list(range(1, len(formula_numbers) + 1))
             
             if formula_numbers != expected_numbers:
-                report['formula_detection']['ok'] = False
-                report['formula_detection']['messages'].append(f"公式编号不连续或不从1开始：检测到编号 {formula_numbers}，期望 {expected_numbers}")
-                
-                # 添加到总结
-                report['summary'].append(f"公式编号问题：应从(1)开始连续编号，当前为 {formula_numbers}")
-            else:
-                report['formula_detection']['messages'].append(f"公式编号连续性正确：{formula_numbers}")
+                report['ok'] = False
+                report['errors'].append({
+                    'type': 'error',
+                    'page_number': 'N/A',
+                    'description': f"公式编号不连续或不从1开始：检测到编号 {formula_numbers}，期望 {expected_numbers}",
+                    'suggestion': '建议：公式编号应从(1)开始连续编号',
+                    'text_snippet': f"当前编号：{formula_numbers}"
+                })
         elif len(formula_numbers) == 1:
             if formula_numbers[0] != 1:
-                report['formula_detection']['ok'] = False
-                report['formula_detection']['messages'].append(f"单个公式编号应为(1)，实际为({formula_numbers[0]})")
-                report['summary'].append(f"公式编号问题：单个公式应编号为(1)，当前为({formula_numbers[0]})")
-            else:
-                report['formula_detection']['messages'].append("公式编号正确：(1)")
+                report['ok'] = False
+                report['errors'].append({
+                    'type': 'error',
+                    'page_number': 'N/A',
+                    'description': f"单个公式编号应为(1)，实际为({formula_numbers[0]})",
+                    'suggestion': '建议：将公式编号改为(1)',
+                    'text_snippet': f"当前编号：({formula_numbers[0]})"
+                })
         
         # 检查是否有可能的公式但没有使用Word公式功能
         potential_formula_suggestions = []
@@ -872,32 +1272,38 @@ def check_doc_with_template(doc_path, template_identifier, skip_checks=None):
                 
                 # 如果包含数学模式但不是真正的公式段落，给出建议
                 if has_math_pattern:
+                    try:
+                        para_idx = doc.paragraphs.index(paragraph) + 1
+                    except:
+                        para_idx = 'N/A'
                     potential_formula_suggestions.append({
                         'text': text[:100] + ('...' if len(text) > 100 else ''),
-                        'paragraph_index': doc.paragraphs.index(paragraph) + 1
+                        'paragraph_index': para_idx
                     })
         
         # 添加建议到报告中
         if potential_formula_suggestions:
-            report['formula_detection']['messages'].append("\n发现可能的公式内容，建议使用Word的插入公式功能：")
             for suggestion in potential_formula_suggestions[:3]:  # 最多显示3个
-                report['formula_detection']['messages'].append(f"  - 段落{suggestion['paragraph_index']}: {suggestion['text']}")
-            
-            if len(potential_formula_suggestions) > 3:
-                report['formula_detection']['messages'].append(f"  - 还有 {len(potential_formula_suggestions) - 3} 个类似段落...")
-            
-            report['formula_detection']['messages'].append("  建议：在Word中选中这些内容，使用 插入→公式 功能重新创建")
+                report['errors'].append({
+                    'type': 'warning',
+                    'page_number': f"段落{suggestion['paragraph_index']}",
+                    'description': '发现可能的公式内容，建议使用Word的插入公式功能',
+                    'suggestion': '建议：在Word中选中这些内容，使用"插入→公式"功能重新创建',
+                    'text_snippet': suggestion['text']
+                })
         
         return report
         
     except Exception as e:
         return {
-            'formula_detection': {
-                'ok': False, 
-                'messages': [f"公式检测过程中发生异常: {str(e)}"]
-            },
-            'summary': [f"检查失败: {str(e)}"],
-            'details': {}
+            'ok': False,
+            'errors': [{
+                'type': 'error',
+                'page_number': 'N/A',
+                'description': f"公式检测过程中发生异常: {str(e)}",
+                'suggestion': '建议：检查文档格式和模板配置',
+                'text_snippet': 'N/A'
+            }]
         }
 
 def print_report(report):

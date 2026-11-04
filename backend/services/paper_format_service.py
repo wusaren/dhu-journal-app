@@ -19,7 +19,7 @@ from services.paper_detect.Classification_detect import detect_classification
 
 logger = logging.getLogger(__name__)
 
-DETECTION_ORDER = ['Title', 'Abstract', 'English_Abstract', 'Keywords', 'Content', 'Formula', 'TOC', 'Figure', 'Table', 'References', 'Chinese_section']
+DETECTION_ORDER = ['Title', 'Abstract', 'English_Abstract', 'Keywords', 'Content', 'Formula', 'TOC', 'Figure', 'Table', 'References', 'Reference', 'Chinese_section']
 
 # 模块中文名称映射
 MODULE_NAMES_CN = {
@@ -33,6 +33,7 @@ MODULE_NAMES_CN = {
     'Figure': '图',
     'Table': '表格',
     'References': '参考文献',
+    'Reference': '参考文献',
     'Chinese_section': '中文部分',
     'Classification': '摘要分类号',
     # 中文部分内部项目
@@ -841,29 +842,34 @@ class ChinesePaperFormatService:
             return str(obj)
     
     def _normalize_report(self, report: Dict[str, Any], module_name: str) -> Dict[str, Any]:
-        """标准化检测报告格式"""
+        """
+        标准化检测报告格式，统一输出结构：
+          - ok     : bool  —— 模块是否全部通过
+          - errors : list  —— 新格式模块直接透传；旧格式为空列表
+          - checks : dict  —— 旧格式（Table/Figure/通用键值）保留；新格式为空字典
+        前端根据 errors/checks 是否有内容选择对应渲染方式。
+        """
         if not report:
-            return {
-                'module': module_name,
-                'checks': {},
-                'summary': [],
-                'extracted': {},
-                'details': {}
-            }
-        
-        # 处理错误报告
+            return {'module': module_name, 'ok': True, 'errors': [], 'checks': {}}
+
+        # 检测失败的模块（内部异常）
         if report.get('error'):
             return {
-                'module': module_name,
-                'checks': {},
-                'summary': report.get('summary', []),
-                'extracted': {},
-                'details': {},
-                'error': True,
+                'module': module_name, 'ok': False, 'errors': [],
+                'checks': {}, 'error': True,
                 'error_message': report.get('error_message', '')
             }
-        
-            # TOC模块特殊处理：三段（结构 + 三个格式分段）
+        # ── 新格式：{'ok': bool, 'errors': [...]} ──
+        # 直接透传，不做任何字段拼接，让前端按结构展示
+        if 'ok' in report and 'errors' in report and isinstance(report.get('errors'), list):
+            return {
+                'module': module_name,
+                'ok': bool(report['ok']),
+                'errors': self._make_json_serializable(report['errors']),
+                'checks': {}
+            }
+
+        # TOC模块特殊处理：三段（结构 + 三个格式分段）
         if module_name == 'TOC' and isinstance(report, dict):
             checks = {}
             structure = report.get('structure', {})
@@ -1078,21 +1084,21 @@ class ChinesePaperFormatService:
         for k, v in serializable_checks.items():
             cn_key = CHECK_NAMES_CN.get(k, k)
             cn_checks[cn_key] = v
-        serializable_checks = cn_checks
+        checks = cn_checks
 
+        # 汇总各检查项通过情况，得到模块级 ok
+        ok = all(v.get('ok', False) for v in checks.values()) if checks else True
         return {
-            'module': module_name,
-            'checks': serializable_checks,
-            'summary': serializable_summary,
-            'extracted': serializable_extracted,
-            'details': serializable_details
+            'module': module_name, 'ok': ok, 'errors': [],
+            'checks': self._make_json_serializable(checks)
         }
     
     def check_all(self, docx_path: str, enable_figure_api: bool = False,
                   enable_classification_api: bool = False,
                   modules: Optional[List[str]] = None, 
                   reports_dir = None, annotate_dir = None,
-                  skip_checks: Optional[Dict[str, List[str]]] = None) -> Dict[str, Any]:
+                  skip_checks: Optional[Dict[str, List[str]]] = None,
+                  enable_page_numbers: bool = True) -> Dict[str, Any]:
         """
         执行所选择的格式检测
 
@@ -1102,6 +1108,7 @@ class ChinesePaperFormatService:
         enable_classification_api: 是否启用摘要分类号API检测
         modules: 检测配置列表，指定启动哪些检测模块
         skip_checks: 跳过检测项字典，格式：{"Title": ["bold", "font_size"], "Abstract": ["font_size"]}
+        enable_page_numbers: 禁用综合报告中的页码定位
         
         返回：
             {模块名: 报告字典} 的字典
@@ -1160,11 +1167,15 @@ class ChinesePaperFormatService:
         logger.info('检测报告处理成功！')
 
         # 开始生成检测报告
-        report_text = self.generate_comprehensive_report(all_reports)
-        # 保存报告
+        print("\n正在生成综合报告...")
+        report_docx_path = docx_path if enable_page_numbers else None
+        report_text = self.generate_comprehensive_report(all_reports, docx_path=report_docx_path)
+        
+        # 保存txt报告
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        report_filename = f"{timestamp}_format_report.txt"
-        # 保存文件路径
+        base_name = os.path.splitext(os.path.basename(docx_path))[0].split('_')[-1]
+        report_filename = f"{timestamp}_{base_name}_format_report.txt"
+        # 保存txt报告文件路径
         report_path = os.path.join(reports_dir, report_filename)
         try:
             output_dir = os.path.dirname(report_path)
@@ -1181,6 +1192,24 @@ class ChinesePaperFormatService:
                 success=False,
                 message=error_msg,
                 status_code=404)
+        
+        # 生成Word格式报告
+        print("\n正在生成Word格式报告...")
+        word_report_filename = f"{timestamp}_{base_name}_format_report.docx"
+        # 保存txt报告文件路径
+        word_report_path = os.path.join(reports_dir, word_report_filename)
+        try:
+            from services.paper_detect.word_report_generator import generate_word_report
+            word_success = generate_word_report(all_reports, word_report_path, docx_path)
+            if word_success:
+                result['data']['word_report_saved'] = True
+                result['data']['word_report_filename'] = word_report_filename
+                result['data']['word_report_download_url'] = f'/api/paper-format/download-word-report/{word_report_filename}'
+            else:
+                print("  ⚠️ Word报告生成失败，但txt报告已生成")
+        except Exception as e:
+            print(f"  ⚠️ Word报告生成出错: {e}")
+            print("  txt报告已正常生成")
         
         # 将报告信息添加到返回结果中
         result['data']['report_saved'] = True
@@ -1260,7 +1289,7 @@ class ChinesePaperFormatService:
         return result
         
 
-    def generate_comprehensive_report(self, all_reports):
+    def generate_comprehensive_report(self, all_reports, docx_path: str = None):
         """
         生成综合文本报告
         
@@ -1296,8 +1325,13 @@ class ChinesePaperFormatService:
             
             # 统计该模块的检测项
             if isinstance(report, dict):
+                # 新格式：{'ok': bool, 'errors': []}
+                if 'ok' in report and 'errors' in report:
+                    total_checks += 1
+                    if report.get('ok', False):
+                        total_ok += 1
                 # Keywords和Title模块特殊处理（双语检测）
-                if module_name in ['Keywords', 'Title'] and 'chinese' in report and 'english' in report:
+                elif module_name in ['Keywords', 'Title'] and 'chinese' in report and 'english' in report:
                     # 统计中文关键词检测项
                     chinese_report = report.get('chinese', {})
                     if isinstance(chinese_report, dict):
@@ -1353,7 +1387,7 @@ class ChinesePaperFormatService:
                                 if value.get('ok', False):
                                     total_ok += 1
                 else:
-                    # 其他模块常规统计
+                    # 其他旧格式模块常规统计
                     for key, value in report.items():
                         if isinstance(value, dict) and 'ok' in value:
                             total_checks += 1
@@ -1447,21 +1481,51 @@ class ChinesePaperFormatService:
                             for msg in msgs[1:]:
                                 lines.append(f"    • {msg}")
             
-            # Chinese_section模块：每个检查项始终显示，通过时✓符合规范，失败时✗发现N项问题
+            # Chinese_section模块：优先新格式 {'ok': bool, 'errors': []}，旧格式兜底
             elif module_name == 'Chinese_section':
-                for section_key, section_value in report.items():
-                    if section_key in ['summary', 'extracted', 'details']:
-                        continue
-                    if not isinstance(section_value, dict) or 'ok' not in section_value:
-                        continue
-                    section_title = CHECK_NAMES_CN.get(section_key, section_key)
-                    msgs = section_value.get('messages', [])
-                    if section_value.get('ok', False):
-                        lines.append(f"  [{section_title}] ✓ 符合规范")
-                    elif msgs:
-                        lines.append(f"\n  [{section_title}] ✗ 发现 {len(msgs)} 项问题")
-                        for msg in msgs:
-                            lines.append(f"    • {msg}")
+                # 新格式处理
+                if 'ok' in report and 'errors' in report:
+                    ok_status = "✓ 通过" if report.get('ok', False) else "✗ 发现问题"
+                    error_count = len(report.get('errors', []))
+                    lines.append(f"\n  总体状态: {ok_status}")
+                    lines.append(f"  错误数量: {error_count}")
+
+                    # 显示所有错误
+                    if error_count > 0:
+                        lines.append(f"\n  【错误详情】")
+                        for i, error in enumerate(report.get('errors', []), 1):
+                            error_type = error.get('type', 'error')
+                            type_icon = "❌" if error_type == 'error' else "⚠️"
+                            page_num = error.get('page_number', 'N/A')
+                            description = error.get('description', '')
+                            suggestion = error.get('suggestion', '')
+                            text_snippet = error.get('text_snippet', '')
+
+                            lines.append(f"\n  错误 {i}: {type_icon} {error_type.upper()}")
+                            lines.append(f"    页码: {page_num}")
+                            lines.append(f"    描述: {description}")
+                            if suggestion and suggestion != 'N/A':
+                                lines.append(f"    建议: {suggestion}")
+                            if text_snippet and text_snippet != 'N/A' and len(text_snippet) > 5:
+                                # 截断过长的文本片段
+                                if len(text_snippet) > 100:
+                                    text_snippet = text_snippet[:100] + '...'
+                                lines.append(f"    文本: {text_snippet}")
+                else:
+                    # 旧格式兼容：每个检查项始终显示，通过时✓符合规范，失败时✗发现N项问题
+                    for section_key, section_value in report.items():
+                        if section_key in ['summary', 'extracted', 'details']:
+                            continue
+                        if not isinstance(section_value, dict) or 'ok' not in section_value:
+                            continue
+                        section_title = CHECK_NAMES_CN.get(section_key, section_key)
+                        msgs = section_value.get('messages', [])
+                        if section_value.get('ok', False):
+                            lines.append(f"  [{section_title}] ✓ 符合规范")
+                        elif msgs:
+                            lines.append(f"\n  [{section_title}] ✗ 发现 {len(msgs)} 项问题")
+                            for msg in msgs:
+                                lines.append(f"    • {msg}")
 
             # References模块：三段始终显示，通过时✓符合规范，失败时✗发现问题
             elif module_name == 'References':
@@ -1680,24 +1744,158 @@ class ChinesePaperFormatService:
                                     lines.append(f"      • {msg}")
 
             else:
-                # 其他模块的常规处理（Abstract、English_Abstract、Content等）：每个检查项始终显示
-                for section_key, section_value in report.items():
-                    if section_key in ['summary', 'extracted', 'details']:
-                        continue
+                # 新格式：{'ok': bool, 'errors': []}
+                if 'ok' in report and 'errors' in report:
+                    ok_status = "✓ 通过" if report.get('ok', False) else "✗ 发现问题"
+                    error_count = len(report.get('errors', []))
+                    lines.append(f"\n  总体状态: {ok_status}")
+                    lines.append(f"  错误数量: {error_count}")
 
-                    if isinstance(section_value, dict) and 'ok' in section_value:
-                        section_title = CHECK_NAMES_CN.get(section_key, section_key.replace('_', ' ').title())
-                        messages = section_value.get('messages', [])
-                        # 过滤掉 "XXX格式问题：" 这类前缀头消息和以"问题"结尾的消息
-                        filtered = [m for m in messages if not m.rstrip('：').rstrip(':').endswith('格式问题') and not m.rstrip('：').rstrip(':').endswith('问题')]
-                        if section_value.get('ok', False):
-                            lines.append(f"  [{section_title}] ✓ 符合规范")
-                        elif filtered:
-                            lines.append(f"\n  [{section_title}] ✗ 发现 {len(filtered)} 项问题")
-                            for msg in filtered:
-                                lines.append(f"    • {msg}")
+                    # 显示所有错误
+                    if error_count > 0:
+                        lines.append(f"\n  【错误详情】")
+                        for i, error in enumerate(report.get('errors', []), 1):
+                            error_type = error.get('type', 'error')
+                            type_icon = "❌" if error_type == 'error' else "⚠️"
+                            page_num = error.get('page_number', 'N/A')
+                            description = error.get('description', '')
+                            suggestion = error.get('suggestion', '')
+                            text_snippet = error.get('text_snippet', '')
+
+                            lines.append(f"\n  错误 {i}: {type_icon} {error_type.upper()}")
+                            lines.append(f"    页码: {page_num}")
+                            lines.append(f"    描述: {description}")
+                            if suggestion and suggestion != 'N/A':
+                                lines.append(f"    建议: {suggestion}")
+                            if text_snippet and text_snippet != 'N/A' and len(text_snippet) > 5:
+                                # 截断过长的文本片段
+                                if len(text_snippet) > 100:
+                                    text_snippet = text_snippet[:100] + '...'
+                                lines.append(f"    文本: {text_snippet}")
+                else:
+                    # 其他模块的常规处理（Abstract、English_Abstract、Content等）：每个检查项始终显示
+                    for section_key, section_value in report.items():
+                        if section_key in ['summary', 'extracted', 'details']:
+                            continue
+
+                        if isinstance(section_value, dict) and 'ok' in section_value:
+                            section_title = CHECK_NAMES_CN.get(section_key, section_key.replace('_', ' ').title())
+                            messages = section_value.get('messages', [])
+                            # 过滤掉 "XXX格式问题：" 这类前缀头消息和以"问题"结尾的消息
+                            filtered = [m for m in messages if not m.rstrip('：').rstrip(':').endswith('格式问题') and not m.rstrip('：').rstrip(':').endswith('问题')]
+                            if section_value.get('ok', False):
+                                lines.append(f"  [{section_title}] ✓ 符合规范")
+                            elif filtered:
+                                lines.append(f"\n  [{section_title}] ✗ 发现 {len(filtered)} 项问题")
+                                for msg in filtered:
+                                    lines.append(f"    • {msg}")
 
             lines.append("")
+        
+        # 公式符号说明问题清单（结构化）
+        formula_report = all_reports.get('Formula', {}) if isinstance(all_reports, dict) else {}
+        try:
+            details = formula_report.get('details', {}) if isinstance(formula_report, dict) else {}
+            sd_details = details.get('symbol_definition', {}) if isinstance(details, dict) else {}
+            per_formula = sd_details.get('per_formula', []) if isinstance(sd_details, dict) else []
+        except Exception:
+            per_formula = []
+
+        if per_formula:
+            issue_lines = []
+            for pf in per_formula:
+                if not isinstance(pf, dict):
+                    continue
+
+                missing = pf.get('missing_symbols', []) or []
+                warnings = pf.get('warnings', []) or []
+                suspected = pf.get('suspected_explained_symbols', []) or []
+                if (not missing) and (not warnings) and (not suspected):
+                    continue
+
+                fno = (pf.get('formula_number') or '').strip() if isinstance(pf.get('formula_number'), str) else ''
+                idx = pf.get('index', '')
+                number_display = fno if fno else f"段落{pf.get('paragraph_index', idx)}"
+
+                page_display = 'N/A'
+
+                formula_text = pf.get('formula_text', '')
+                if isinstance(formula_text, str):
+                    snippet_formula = formula_text.strip()
+                    if len(snippet_formula) > 120:
+                        snippet_formula = snippet_formula[:120] + '...'
+                else:
+                    snippet_formula = ''
+
+                evidence = pf.get('evidence', {}) if isinstance(pf.get('evidence', {}), dict) else {}
+
+                if missing:
+                    desc = f"符号首次出现未说明: {', '.join(missing)}"
+                    suggest = f"建议在公式附近使用 where/denotes/其中… 等规范句式逐一定义: {', '.join(missing)}"
+                    snippet_parts = []
+                    if snippet_formula:
+                        snippet_parts.append(snippet_formula)
+                    if evidence:
+                        for sym in missing[:2]:
+                            ev = evidence.get(sym)
+                            if isinstance(ev, str) and ev.strip():
+                                snippet_parts.append(f"{sym}: {ev.strip()}")
+                    issue_lines.append(
+                        f"编号: {number_display} | 页码: {page_display} | 类型: error\n"
+                        f"描述: {desc}\n"
+                        f"建议: {suggest}\n"
+                        f"文本片段: {' | '.join(snippet_parts) if snippet_parts else 'N/A'}\n"
+                    )
+
+                if suspected:
+                    desc = f"符号疑似已说明（非标准定义句式）: {', '.join(suspected)}"
+                    suggest = "建议补充规范定义句式（where/denotes/其中…），避免歧义。"
+                    snippet_parts = []
+                    if snippet_formula:
+                        snippet_parts.append(snippet_formula)
+                    for sym in suspected[:2]:
+                        ev = evidence.get(sym)
+                        if isinstance(ev, str) and ev.strip():
+                            snippet_parts.append(f"{sym}: {ev.strip()}")
+                    issue_lines.append(
+                        f"编号: {number_display} | 页码: {page_display} | 类型: warning\n"
+                        f"描述: {desc}\n"
+                        f"建议: {suggest}\n"
+                        f"文本片段: {' | '.join(snippet_parts) if snippet_parts else 'N/A'}\n"
+                    )
+
+                if isinstance(warnings, list) and warnings:
+                    for w in warnings:
+                        if not w:
+                            continue
+                        desc = str(w)
+                        if desc.startswith('复合符号已说明但未单独说明基符号'):
+                            suggest = '建议在首次出现处单独定义基符号（如 c、k），或按模板要求使用单字母符号。'
+                        elif desc.startswith('复合符号未说明'):
+                            suggest = '建议在首次出现处补充对该符号的文字说明。'
+                        elif desc.startswith('符号疑似已说明'):
+                            suggest = '建议补充规范定义句式（where/denotes/其中…），避免歧义。'
+                        else:
+                            suggest = '建议按模板规范补充符号说明。'
+
+                        snippet_parts = []
+                        if snippet_formula:
+                            snippet_parts.append(snippet_formula)
+                        issue_lines.append(
+                            f"编号: {number_display} | 页码: {page_display} | 类型: warning\n"
+                            f"描述: {desc}\n"
+                            f"建议: {suggest}\n"
+                            f"文本片段: {' | '.join(snippet_parts) if snippet_parts else 'N/A'}\n"
+                        )
+
+            if issue_lines:
+                lines.append("-" * 80)
+                lines.append("【公式符号说明问题清单】")
+                lines.append("-" * 80)
+                for it in issue_lines:
+                    for line in it.strip().split('\n'):
+                        lines.append(line)
+                    lines.append("")
         
         # 单独处理分类号报告
         if 'Classification' in all_reports:
@@ -1741,52 +1939,60 @@ class ChinesePaperFormatService:
     def process_report(self, all_reports):
         """对所有的检测报告进行处理"""
         try:
-            # 标准化所有结果
             all_results = {}
             for module_name, report in all_reports.items():
+                if module_name == 'Classification':
+                    continue
                 all_results[module_name] = self._normalize_report(report, module_name)
-            
-            # 计算统计信息
+
             total_checks = 0
             passed_checks = 0
-            
+            failed_checks = 0
+
             for module_name, module_result in all_results.items():
                 checks = module_result.get('checks', {})
-                for check_name, check_result in checks.items():
-                    if isinstance(check_result, dict) and 'ok' in check_result:
-                        total_checks += 1
-                        if check_result.get('ok', False):
-                            passed_checks += 1
-            
-            failed_checks = total_checks - passed_checks
+                ok = module_result.get('ok', True)
+
+                if checks:
+                    # 旧格式（Table/Figure）：按每个 check 项计数
+                    for v in checks.values():
+                        if isinstance(v, dict) and 'ok' in v:
+                            total_checks += 1
+                            if v['ok']:
+                                passed_checks += 1
+                            else:
+                                failed_checks += 1
+                else:
+                    # 新格式：每个模块算一个检测单元
+                    total_checks += 1
+                    if ok:
+                        passed_checks += 1
+                    else:
+                        failed_checks += 1
+
+                print(f"模块 {module_name} - ok={ok}, errors={len(module_result.get('errors', []))}, checks={len(checks)}")
+
             pass_rate = (passed_checks / total_checks * 100) if total_checks > 0 else 0
-            
-            summary = {
-                'total_checks': total_checks,
-                'passed_checks': passed_checks,
-                'failed_checks': failed_checks,
-                'pass_rate': round(pass_rate, 2)
-            }
-            
-            message = f"格式检测完成，通过率: {pass_rate:.1f}%"
-            
+
             return self._format_response(
                 success=True,
                 data={
                     'results': all_results,
-                    'summary': summary
+                    'summary': {
+                        'total_checks': total_checks,
+                        'passed_checks': passed_checks,
+                        'failed_checks': failed_checks,
+                        'pass_rate': round(pass_rate, 2)
+                    }
                 },
-                message=message,
+                message=f"格式检测完成，通过率: {pass_rate:.1f}%",
                 status_code=200
             )
-            
+
         except Exception as e:
-            error_msg=f"对检测报告进行处理失败：{str(e)}"
+            error_msg = f"对检测报告进行处理失败：{str(e)}"
             logger.error(error_msg)
-            return self._format_response(
-                success=False,
-                message=error_msg,
-                status_code=404)
+            return self._format_response(success=False, message=error_msg, status_code=404)
     
     def generate_report(self, check_results: Dict[str, Any], 
                        output_path: Optional[str] = None) -> Dict[str, Any]:

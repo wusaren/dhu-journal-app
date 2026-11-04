@@ -51,7 +51,7 @@
         <el-table-column type="selection" width="55" />
         <el-table-column prop="title" label="论文标题" width="300" />
         <el-table-column prop="submitDate" label="提交日期" width="120" />
-        <el-table-column label="操作" width="500">
+        <el-table-column label="操作" width="600">
           <template #default="scope">
             <el-button class="view-btn" size="small" @click="openOriginalDoc(scope.row)">
               原文档
@@ -67,6 +67,14 @@
               class="report-btn"
               size="small"
               @click="openReportDoc(scope.row)"
+            >
+              txt检测报告
+            </el-button>
+            <el-button
+              v-if="scope.row.formatCheckResult?.data?.word_report_saved"
+              class="report-btn"
+              size="small"
+              @click="openWordReportDoc(scope.row)"
             >
               检测报告
             </el-button>
@@ -319,6 +327,7 @@
                 </template>
 
                 <div class="module-checks">
+                  <!-- 旧格式：checks 键值对（Table/Figure 等模块） -->
                   <div
                     v-for="(check, checkName) in moduleResult.checks"
                     :key="checkName"
@@ -336,6 +345,74 @@
                       </div>
                     </div>
                   </div>
+                  <!-- 新格式：errors 数组（大多数检测模块） -->
+                  <template v-if="Object.keys(moduleResult.checks || {}).length === 0">
+                    <!-- 无错误：全部通过 -->
+                    <div v-if="moduleResult.ok && (!moduleResult.errors || moduleResult.errors.length === 0)" class="check-item-inline">
+                      <div class="check-header-inline">
+                        <span class="check-icon success">✓</span>
+                        <span class="check-name-text">全部检测通过</span>
+                      </div>
+                    </div>
+                    <!-- 有错误：逐条展示结构化详情 -->
+                    <div
+                      v-for="(error, index) in (moduleResult.errors || [])"
+                      :key="error.error_id || index"
+                      class="check-item-inline"
+                    >
+                      <div class="check-header-inline">
+                        <span :class="['check-icon', error.type === 'error' ? 'error' : 'warning']">
+                          {{ error.type === 'error' ? '✗' : '⚠' }}
+                        </span>
+                        <span class="check-name-text">{{ error.error_id || `问题 ${index + 1}` }}</span>
+                        <el-tag
+                          :type="error.type === 'error' ? 'danger' : 'warning'"
+                          size="small"
+                          style="margin-left: 8px;"
+                        >
+                          {{ error.type === 'error' ? 'ERROR' : 'WARNING' }}
+                        </el-tag>
+                      </div>
+                      <div class="check-messages-inline">
+                        <div v-if="error.page_number && String(error.page_number) !== 'N/A'" class="message-text error-location">
+                          📍 页码：{{ error.page_number }}
+                        </div>
+                        <div v-if="error.description" class="message-text error-description">
+                          {{ error.description }}
+                        </div>
+                        <div v-if="error.suggestion && String(error.suggestion) !== 'N/A'" class="message-text error-suggestion">
+                          💡 {{ error.suggestion }}
+                        </div>
+                        <div
+                          v-if="error.text_snippet && String(error.text_snippet) !== 'N/A' && String(error.text_snippet).length > 3"
+                          class="message-text error-snippet"
+                        >
+                          📄 {{ String(error.text_snippet).length > 120 ? String(error.text_snippet).slice(0, 120) + '...' : error.text_snippet }}
+                        </div>
+                      </div>
+                    </div>
+                  </template>
+
+                  <!-- 旧格式：checks 字典（Table / Figure 等老结构模块） -->
+                  <template v-else>
+                    <div
+                      v-for="(check, checkName) in moduleResult.checks"
+                      :key="checkName"
+                      class="check-item-inline"
+                    >
+                      <div class="check-header-inline">
+                        <span :class="['check-icon', check.ok ? 'success' : 'error']">
+                          {{ check.ok ? '✓' : '✗' }}
+                        </span>
+                        <span class="check-name-text">{{ checkName }}</span>
+                      </div>
+                      <div v-if="check.messages && check.messages.length > 0" class="check-messages-inline">
+                        <div v-for="(message, index) in check.messages" :key="index" class="message-text">
+                          • {{ message }}
+                        </div>
+                      </div>
+                    </div>
+                  </template>
                 </div>
               </el-collapse-item>
             </el-collapse>
@@ -344,6 +421,14 @@
              <el-button size="small" @click="resetFormatCheck">重新检测</el-button>
              <el-button class="view-report-btn" size="small" @click="viewDetailReport">查看检测报告</el-button>
              <el-button
+               v-if="formatCheckResult?.data?.word_report_saved"
+               class="download-annotated-btn"
+               size="small"
+               @click="downloadWordReport"
+             >
+               下载检测报告
+             </el-button>
+             <el-button 
                v-if="formatCheckResult?.data?.annotated_saved"
                class="download-annotated-btn"
                size="small"
@@ -386,7 +471,7 @@
       </div>
       <template #footer>
         <el-button @click="showReportDialog = false">关闭</el-button>
-        <el-button class="download-report-btn" type="primary" @click="downloadReport">下载报告</el-button>
+        <el-button class="download-report-btn" type="primary" @click="downloadReport">下载txt报告</el-button>
       </template>
     </el-dialog>
 
@@ -401,7 +486,7 @@
         />
 
         <el-checkbox-group v-model="currentSkipChecks">
-          <div class="skip-check-option" v-for="check in availableSkipChecks" :key="check.value">
+          <div class="skip-check-option" v-for="check in getAvailableSkipChecksForModule(currentModuleForSkip)" :key="check.value">
             <el-checkbox :value="check.value">
               <span class="check-label">{{ check.label }}</span>
               <span class="check-description">{{ check.description }}</span>
@@ -467,11 +552,8 @@
                 <el-descriptions-item label="检测到术语">
                   <span style="color: #409eff; font-weight: bold;">{{ termDetectResult.data?.total_terms || 0 }}</span>
                 </el-descriptions-item>
-                <el-descriptions-item label="疑似新术语">
-                  <span style="color: #e6a23c; font-weight: bold;">{{ termDetectResult.data?.new_terms?.length || 0 }}</span>
-                </el-descriptions-item>
-                <el-descriptions-item label="相似术语对">
-                  <span style="color: #f56c6c; font-weight: bold;">{{ termDetectResult.data?.similar_pairs?.length || 0 }}</span>
+                <el-descriptions-item label="术语变体">
+                  <span style="color: #f56c6c; font-weight: bold;">{{ termDetectResult.data?.term_variants?.length || 0 }}</span> 个核心术语
                 </el-descriptions-item>
               </el-descriptions>
             </div>
@@ -572,108 +654,73 @@
                 <el-empty v-else description="未检测到术语" />
               </el-tab-pane>
 
-               <!-- Tab 5: 疑似新术语 -->
-               <el-tab-pane label="疑似新术语" name="new_terms">
-                <div v-if="termDetectResult.data?.new_terms?.length > 0">
-                  <div v-for="(newTerm, index) in termDetectResult.data.new_terms" :key="index" class="new-term-item">
-                    <div class="new-term-header">
-                      <span class="term-text">{{ newTerm.term }}</span>
-                      <span class="term-trigger">触发词：{{ newTerm.trigger }}</span>
-                      <el-button-group>
-                        <el-button
-                          size="small"
-                          type="success"
-                          :disabled="newTerm.confirmed === true"
-                          @click="confirmNewTerm(newTerm, true)"
-                        >
-                          ✓ 确认
-                        </el-button>
-                        <el-button
-                          size="small"
-                          type="danger"
-                          :disabled="newTerm.confirmed === false"
-                          @click="confirmNewTerm(newTerm, false)"
-                        >
-                          ✗ 非新术语
-                        </el-button>
-                      </el-button-group>
-                    </div>
-                    <div class="term-contexts">
-                      <el-collapse>
-                        <el-collapse-item title="查看上下文">
-                          <div v-for="(context, ctxIdx) in newTerm.contexts" :key="ctxIdx" class="context-text">
-                            {{ context }}
+              <!-- Tab 6: 术语变体检测（规范性问题） -->
+              <el-tab-pane label="术语变体" name="term_variants">
+                <div v-if="termDetectResult.data?.term_variants?.length > 0">
+                  <!-- 遍历每个核心术语及其变体 -->
+                  <div 
+                    v-for="(item, index) in termDetectResult.data.term_variants" 
+                    :key="index"
+                    style="margin-bottom: 20px;"
+                  >
+                    <el-card shadow="hover">
+                      <template #header>
+                        <div style="display: flex; align-items: center; justify-content: space-between;">
+                          <div>
+                            <span style="font-size: 16px; font-weight: bold;">{{ item.core_term }}</span>
                           </div>
-                        </el-collapse-item>
-                      </el-collapse>
-                    </div>
+                          <el-tag type="info" size="small">{{ item.variants.length }} 个变体</el-tag>
+                        </div>
+                      </template>
+                      
+                      <!-- 变体列表 -->
+                      <el-table :data="item.variants" border stripe size="small">
+                        <el-table-column prop="variant" label="变体" min-width="150">
+                          <template #default="scope">
+                            <el-text type="danger"  style="font-weight: 500;">
+                              {{ scope.row.variant }}
+                            </el-text>
+                          </template>
+                        </el-table-column>
+                        <!-- <el-table-column prop="frequency" label="出现频次" width="100" align="center">
+                          <template #default="scope">
+                            <el-tag type="warning" effect="plain">{{ scope.row.frequency }} 次</el-tag>
+                          </template>
+                        </el-table-column> -->
+                        <!-- <el-table-column prop="variant_type" label="变体类型" width="100" align="center">
+                          <template #default="scope">
+                            <el-tag 
+                              :type="scope.row.variant_type === 'lemma' ? 'primary' : 'success'"
+                              size="small"
+                            >
+                              {{ scope.row.variant_type === 'lemma' ? '词形变体' : '包含关系' }}
+                            </el-tag>
+                          </template>
+                        </el-table-column> -->
+                        <el-table-column prop="similarity_score" label="综合相似度" width="120" align="center">
+                          <template #default="scope">
+                            <el-progress 
+                              :percentage="Math.round((scope.row.similarity_score || 0) * 100)" 
+                              :color="scope.row.similarity_score >= 0.9 ? '#F56C6C' : scope.row.similarity_score >= 0.8 ? '#E6A23C' : '#67C23A'"
+                              :stroke-width="8"
+                            />
+                          </template>
+                        </el-table-column>
+                        <el-table-column prop="semantic_score" label="语义相似度" width="100" align="center">
+                          <template #default="scope">
+                            {{ (scope.row.semantic_score * 100).toFixed(1) }}%
+                          </template>
+                        </el-table-column>
+                        <el-table-column prop="lexical_score" label="词汇相似度" width="100" align="center">
+                          <template #default="scope">
+                            {{ (scope.row.lexical_score * 100).toFixed(1) }}%
+                          </template>
+                        </el-table-column>
+                      </el-table>
+                    </el-card>
                   </div>
                 </div>
-                <el-empty v-else description="未检测到疑似新术语" />
-              </el-tab-pane>
-
-              <!-- Tab 6: 相似术语（规范性问题） -->
-              <el-tab-pane label="相似术语" name="similar_pairs">
-                <div v-if="termDetectResult.data?.similar_pairs?.length > 0">
-                  <el-alert
-                    title="以下术语在语义或词汇层面相似，可能存在混用情况，请检查使用规范性"
-                    type="error"
-                    :closable="false"
-                    style="margin-bottom: 15px;"
-                  />
-                  <el-table :data="termDetectResult.data.similar_pairs" border stripe>
-                    <el-table-column prop="term1" label="术语1" min-width="150" />
-                    <el-table-column prop="term2" label="术语2" min-width="150" />
-                    <el-table-column prop="final_score" label="综合相似度" width="110" align="center">
-                      <template #default="scope">
-                        <el-progress
-                          :percentage="Math.round((scope.row.final_score || 0) * 100)"
-                          :color="scope.row.final_score >= 0.9 ? '#F56C6C' : scope.row.final_score >= 0.8 ? '#E6A23C' : '#67C23A'"
-                          :stroke-width="10"
-                        />
-                      </template>
-                    </el-table-column>
-                    <el-table-column prop="semantic_score" label="语义相似度" width="100" align="center">
-                      <template #default="scope">
-                        <span v-if="scope.row.semantic_score !== null">
-                          {{ (scope.row.semantic_score * 100).toFixed(1) }}%
-                        </span>
-                        <span v-else style="color: #909399;">N/A</span>
-                      </template>
-                    </el-table-column>
-                    <el-table-column prop="lexical_score" label="词汇相似度" width="100" align="center">
-                      <template #default="scope">
-                        {{ (scope.row.lexical_score * 100).toFixed(1) }}%
-                      </template>
-                    </el-table-column>
-                    <el-table-column prop="severity" label="相似等级" width="90" align="center">
-                      <template #default="scope">
-                        <el-tag
-                          :type="scope.row.severity === 'high' ? 'danger' : scope.row.severity === 'medium' ? 'warning' : 'success'"
-                          size="small"
-                        >
-                          {{ scope.row.severity === 'high' ? '高' : scope.row.severity === 'medium' ? '中' : '低' }}
-                        </el-tag>
-                      </template>
-                    </el-table-column>
-                    <el-table-column label="建议" min-width="180">
-                      <template #default="scope">
-                        <span v-if="scope.row.semantic_score !== null && scope.row.semantic_score >= 0.85">
-                          <el-icon style="color: #F56C6C;"><WarningFilled /></el-icon>
-                          语义高度相似，建议检查是否为同一概念的不同表达
-                        </span>
-                        <span v-else-if="scope.row.lexical_score >= 0.8">
-                          <el-icon style="color: #E6A23C;"><Warning /></el-icon>
-                          词形相近，可能存在拼写变体或混用
-                        </span>
-                        <span v-else>
-                          建议统一使用其中一个术语
-                        </span>
-                      </template>
-                    </el-table-column>
-                  </el-table>
-                </div>
-                <el-empty v-else description="未检测到相似术语问题" />
+                <el-empty v-else description="未检测到术语变体问题" />
               </el-tab-pane>
             </el-tabs>
 
@@ -723,7 +770,7 @@
                 <span class="module-description">{{ module.description }}</span>
               </el-checkbox>
               <el-button
-                v-if="selectedModules.includes(module.value) && !modulesWithoutSkipChecks.includes(module.value)"
+                v-if="selectedModules.includes(module.value) && module.skipable !== false"
                 size="small"
                 text
                 type="primary"
@@ -749,6 +796,20 @@
           <el-checkbox v-model="enableFigureApi" style="padding-bottom: 10px;">
             <span class="module-label">启用图片内容检测</span>
             <span class="module-description">*需要调用API，检测时间较长</span>
+          </el-checkbox>
+        </div>
+        
+        <!-- 摘要分类号检测选项（需选择摘要检测才显示） -->
+        <div v-if="selectedModules.includes('Abstract')" class="figure-api-option">
+          <el-alert 
+            title="分类号检测选项（使用大模型）" 
+            type="warning" 
+            :closable="false"
+            style="margin-bottom: 10px;padding: 0"
+          />
+          <el-checkbox v-model="enableClassificationApi" style="padding-bottom: 10px;">
+            <span class="module-label">启用摘要分类号检测</span>
+            <span class="module-description">*需要调用API，自动识别并验证中图分类号</span>
           </el-checkbox>
         </div>
       </div>
@@ -1012,8 +1073,6 @@ const availableModules = [
   { value: 'Chinese_section', label: '中文部分检测', description: '检测中文标题、作者、单位、摘要和关键词格式' }
 ]
 
-// 不支持跳过项功能的模块列表
-const modulesWithoutSkipChecks = ['Chinese_section']
 
 // 可跳过的检测项列表
 const availableSkipChecks = [
@@ -1024,6 +1083,16 @@ const availableSkipChecks = [
   { value: 'spacing', label: '行距', description: '跳过行距检测' },
   { value: 'indent', label: '缩进', description: '跳过首行缩进检测' }
 ]
+
+// 根据模块获取可选择的跳过检测项
+const getAvailableSkipChecksForModule = (moduleValue: string) => {
+  // 中文部分检测：只允许跳过“地址审核与邮编检测”
+  if (moduleValue === 'Chinese_section') {
+    return [{value: 'address_zipcode', label: '地址审核与邮编检测', description: '跳过中文单位的地址审核与邮编验证'}]
+  }
+  // 其他模块使用通用跳过项配置
+  return availableSkipChecks
+}
 
 // 计算是否为半选状态
 const isIndeterminate = computed(() => {
@@ -1160,8 +1229,12 @@ const loadPaperList = async () => {
               },
               report_saved: !!file.reportPath,
               report_filename: file.reportPath ? file.reportPath.split(/[\\/]/).pop() : undefined,
+              word_report_saved: !!file.reportWordPath,
+              word_report_filename: file.reportWordPath ? file.reportWordPath.split(/[\\/]/).pop() : undefined,
+              word_report_download_url: file.reportWordPath ? `/api/paper-format/open-word-report/${file.fileId}` : undefined,
               annotated_saved: !!file.annotatedPath,
-              annotated_filename: file.annotatedPath ? file.annotatedPath.split(/[\\/]/).pop() : undefined
+              annotated_filename: file.annotatedPath ? file.annotatedPath.split(/[\\/]/).pop() : undefined,
+              annotated_download_url: file.annotatedPath ? `/api/paper-format/download-annotated/${file.annotatedPath.split(/[\\/]/).pop()}` : undefined
             }
           } : undefined
         }
@@ -1494,8 +1567,9 @@ const handleModuleChange = (value: string[]) => {
   if (!value.includes('Figure')) {
     enableFigureApi.value = false
   }
-
-  if (!value.includes('Abstract')) {
+  
+  // 如果取消了摘要或关键词检测，也取消分类号API检测
+  if (!value.includes('Abstract') || !value.includes('Keywords')) {
     enableClassificationApi.value = false
   }
 
@@ -1648,7 +1722,7 @@ const startTermDetection = async () => {
 
     const progressInterval = setInterval(() => {
       if (termDetectProgress.value < 90) {
-        termDetectProgress.value += 10
+        termDetectProgress.value += 5
       }
     }, 500)
 
@@ -1821,32 +1895,28 @@ const moduleNamesCN: Record<string, string> = {
 
 const getModuleStatus = (moduleResult: any) => {
   const checks = moduleResult.checks || {}
-  const checkValues = Object.values(checks)
 
-  if (checkValues.length === 0) return '未检测'
-
-  const allPassed = checkValues.every((check: any) => check.ok === true)
-  if (allPassed) return '符合规范'
-
-  const allFailed = checkValues.every((check: any) => check.ok === false)
+  // 旧格式：遍历 checks 统计
+  const checkValues = Object.values(checks) as any[]
+  const allPassed = checkValues.every((c: any) => c.ok === true)
+  if (allPassed) return '全部通过'
+  const allFailed = checkValues.every((c: any) => c.ok === false)
   if (allFailed) return '全部失败'
-
   return '部分通过'
 }
 
 const getModuleStatusType = (moduleResult: any) => {
   const status = getModuleStatus(moduleResult)
-
-  if (status === '符合规范') return 'success'
+  if (status === '全部通过') return 'success'
   if (status === '全部失败') return 'danger'
-  if (status === '部分通过') return 'warning'
-  return 'info'
+  if (status === '未检测') return 'info'
+  // '部分通过' 或 '发现 N 个问题'
+  return 'warning'
 }
 
 // 删除论文
 const handleDelete = async (paper: Paper) => {
   if (!paper.fileId) {
-    ElMessage.warning('无法删除：论文记录不存在')
     return
   }
 
@@ -1899,7 +1969,7 @@ const openOriginalDoc = (paper: Paper) => {
   }
 }
 
-// 打开检测报告
+// 打开检测报告（txt）
 const openReportDoc = (paper: Paper) => {
   if (!paper.fileId) {
     ElMessage.error('文件记录不存在')
@@ -1915,6 +1985,38 @@ const openReportDoc = (paper: Paper) => {
     window.open(`/api/paper-format/open-report/${paper.fileId}`, '_blank')
   } catch (error) {
     ElMessage.error('打开报告失败：' + (error as Error).message)
+  }
+}
+
+// 打开 Word 检测报告（列表行按钮）
+const openWordReportDoc = (paper: Paper) => {
+  if (!paper.fileId) {
+    ElMessage.error('文件记录不存在')
+    return
+  }
+  try {
+    window.open(`/api/paper-format/open-word-report/${paper.fileId}`, '_blank')
+  } catch (error) {
+    ElMessage.error('打开Word报告失败：' + (error as Error).message)
+  }
+}
+
+// 下载 Word 检测报告（检测完成后的操作栏）
+const downloadWordReport = () => {
+  if (!formatCheckResult.value?.data?.word_report_download_url) {
+    ElMessage.error('Word检测报告不可用')
+    return
+  }
+  try {
+    const link = document.createElement('a')
+    link.href = formatCheckResult.value.data.word_report_download_url
+    link.download = formatCheckResult.value.data.word_report_filename || 'format_report.docx'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    ElMessage.success('Word报告下载成功')
+  } catch (error) {
+    ElMessage.error('下载Word报告失败：' + (error as Error).message)
   }
 }
 
@@ -2262,9 +2364,15 @@ onMounted(() => {
   color: #f56c6c;
 }
 
+.check-icon.warning {
+  color: #e6a23c;
+}
+
 .check-name-text {
   font-weight: 500;
   color: #606266;
+  display: flex;
+  align-items: center;
 }
 
 .pass-text {
@@ -2290,6 +2398,29 @@ onMounted(() => {
 .message-text {
   margin-bottom: 4px;
   line-height: 1.5;
+}
+
+.error-location {
+  color: #909399;
+  font-size: 12px;
+}
+
+.error-description {
+  color: #303133;
+  font-weight: 500;
+}
+
+.error-suggestion {
+  color: #409eff;
+}
+
+.error-snippet {
+  color: #606266;
+  font-style: italic;
+  background: #f5f7fa;
+  padding: 2px 6px;
+  border-radius: 3px;
+  word-break: break-all;
 }
 
 .format-actions {

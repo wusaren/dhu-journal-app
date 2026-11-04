@@ -266,7 +266,7 @@ def find_content_paragraph_by_number(doc, para_number, hierarchy_report):
     # 如果没有找到Introduction，尝试用关键字查找
     if introduction_index is None:
         for i, para in enumerate(doc.paragraphs):
-            if 'Introduction' in para.text:
+            if para.text and 'Introduction' in para.text:
                 introduction_index = i
                 break
     
@@ -433,6 +433,164 @@ def parse_issues_from_reports(all_reports):
     
     logger.info(f"parse_issues_from_reports: 开始处理，all_reports 键: {list(all_reports.keys())}")
     logger.info(f"parse_issues_from_reports: DETECTION_ORDER: {DETECTION_ORDER}")
+    # ========== 新格式到旧格式的转换层 ==========
+    # 对于新格式的报告，直接生成issues，不需要转换为旧格式
+    converted_reports = {}
+    new_format_issues = []  # 存储从新格式直接生成的issues
+    
+    for module_name, report in all_reports.items():
+        if report.get('error', False):
+            converted_reports[module_name] = report
+            continue
+
+        # Figure和Table模块有特殊的定位逻辑，不在这里处理
+        if module_name in ('Figure', 'Table'):
+            converted_reports[module_name] = report
+            continue
+        
+        
+        # 检查是否为新格式
+        if 'ok' in report and 'errors' in report and isinstance(report.get('errors'), list):
+            # 新格式：直接从errors生成issues
+            errors = report.get('errors', [])
+            
+            # 新的分组策略：
+            # 1. 对于有有效text_snippet的错误，按text_snippet分组
+            # 2. 对于没有text_snippet的错误，按page_number分组
+            # 这样可以确保每个批注都能精确定位
+            
+            errors_by_location = {}  # key: (locate_method, locate_data), value: [errors]
+            
+            for error in errors:
+                if not isinstance(error, dict):
+                    continue
+                
+                desc = error.get('description', '')
+                if not desc:
+                    continue
+                
+                page_num = error.get('page_number', 'N/A')
+                snippet = error.get('text_snippet', '')
+                
+                # 确定定位方法和数据
+                locate_method = 'index'
+                locate_data = 0
+                location_key = None
+                
+                # 新的定位优先级策略：
+                # 1. 优先使用page_number中的段落索引（最精确）
+                # 2. 其次使用text_snippet进行keyword定位
+                # 3. 最后使用默认定位
+                
+                # 优先级1：检查page_number是否包含段落索引
+                if isinstance(page_num, str):
+                    import re
+                    match = re.search(r'段落\s*(\d+)', page_num)
+                    if match:
+                        para_idx = int(match.group(1))
+                        # paragraph_index是python索引（从0开始），直接使用
+                        locate_method = 'index'
+                        locate_data = para_idx
+                        location_key = (locate_method, locate_data)
+                
+                # 优先级2：如果没有段落索引，使用text_snippet进行keyword定位
+                if location_key is None and snippet and snippet.strip() and snippet.strip().upper() != 'N/A':
+                    snippet_text = snippet.strip()
+
+                    # Figure模块中，编号统计类文本（如“发现编号：...”）并不在正文中出现，
+                    # 不适合作为关键字定位，会导致“无法定位段落”。
+                    if module_name == 'Figure' and re.search(r'发现编号|期望编号|编号不连续|连续性', snippet_text):
+                        locate_method = 'keyword'
+                        locate_data = 'Fig.'
+                    else:
+                        locate_method = 'keyword'
+                        locate_data = snippet_text[:30]
+                    location_key = (locate_method, locate_data)
+                
+                # 优先级3：如果都没有，使用默认定位
+                elif location_key is None and isinstance(page_num, str):
+                    if page_num == 'N/A':
+                        # 无法精确定位，使用模块默认关键字
+                        if module_name == 'Content':
+                            locate_method = 'keyword'
+                            locate_data = 'Introduction'
+                        elif module_name == 'Abstract':
+                            locate_method = 'keyword'
+                            locate_data = 'Abstract'
+                        elif module_name == 'Keywords':
+                            locate_method = 'keyword'
+                            locate_data = 'Keywords'
+                        else:
+                            locate_method = 'index'
+                            locate_data = 0
+                        location_key = (locate_method, locate_data)
+                    else:
+                        # 其他格式的page_number
+                        location_key = ('page', page_num)
+                
+                # 如果还是没有确定定位方法，使用默认定位
+                if location_key is None:
+                    location_key = ('index', 0)
+                
+                # 按定位信息分组
+                if location_key not in errors_by_location:
+                    errors_by_location[location_key] = []
+                errors_by_location[location_key].append(error)
+            
+            # 为每个定位创建一个issue
+            for (loc_method, loc_data), error_list in errors_by_location.items():
+                messages = []
+                for e in error_list:
+                    desc = e.get('description', '')
+                    if desc:
+                        messages.append(desc)
+                
+                if not messages:
+                    continue
+                
+                # 创建issue
+                new_issue = {
+                    'module': module_name,
+                    'section': f'location_{len(new_format_issues)}',
+                    'messages': messages,
+                    'locate_method': loc_method,
+                    'locate_data': loc_data,
+                }
+                
+                # 特殊处理Content模块的content_paragraph定位
+                if loc_method == 'content_paragraph':
+                    new_issue['extra'] = {
+                        'hierarchy_report': report.get('hierarchy', {}) if isinstance(report, dict) else {}
+                    }
+                
+                # 当使用index定位方法时，检查是否来自段落索引（python索引）
+                # 这些模块的段落索引是python索引（从0开始），不应该跳过空行
+                if loc_method == 'index':
+                    # 检查error_list中是否有任何error的page_number包含"段落"
+                    has_paragraph_index = False
+                    for e in error_list:
+                        page_num = e.get('page_number', '')
+                        if isinstance(page_num, str) and '段落' in page_num:
+                            has_paragraph_index = True
+                            break
+                    
+                    # 如果来自段落索引，添加skip_empty=False标记
+                    if has_paragraph_index:
+                        if 'extra' not in new_issue:
+                            new_issue['extra'] = {}
+                        new_issue['extra']['skip_empty'] = False
+                
+                new_format_issues.append(new_issue)
+            
+            # 标记为已处理（不需要再次处理）
+            converted_reports[module_name] = {'_processed': True}
+        else:
+            # 旧格式：直接使用
+            converted_reports[module_name] = report
+    
+    # 使用转换后的报告
+    all_reports = converted_reports
+    # ========== 转换层结束 ==========
     
     for module_name in DETECTION_ORDER:
         if module_name not in all_reports:
@@ -445,6 +603,10 @@ def parse_issues_from_reports(all_reports):
         # 跳过错误报告
         if report.get('error', False):
             logger.warning(f"parse_issues_from_reports: 跳过模块 {module_name}（有错误标记）")
+            continue
+        
+        # 跳过已处理的新格式报告
+        if report.get('_processed', False):
             continue
         
         # 为不同模块设计定位策略
@@ -1149,145 +1311,201 @@ def parse_issues_from_reports(all_reports):
                 messages = numbering_report.get('messages', [])
                 if messages:
                     # 定位到第一个图片标题
-                    # 优先从 figures 列表中获取第一个有标题的图片
-                    figures = report.get('figures', [])
-                    first_caption_info = None
-                    for fig_report in figures:
-                        if fig_report.get('has_caption', False):
-                            first_caption_info = fig_report.get('caption_info')
-                            if first_caption_info:
-                                break
-                    
-                    if first_caption_info:
-                        # 优先使用段落索引
-                        caption_para_idx = first_caption_info.get('paragraph_index')
-                        if caption_para_idx is not None:
-                            issues.append({
-                                'module': module_name,
-                                'section': 'numbering',
-                                'messages': messages,
-                                'locate_method': 'index',
-                                'locate_data': caption_para_idx
-                            })
-                            logger.info(f"parse_issues_from_reports: Figure 模块添加编号问题，para_idx: {caption_para_idx}, 消息数: {len(messages)}")
+                    captions = report.get('captions', [])
+                    if captions:
+                        first_caption = captions[0]
+                        caption_text = first_caption.get('full_text', 'Fig.')
+                        caption_para_idx = first_caption.get('paragraph_index')
+                        if isinstance(caption_para_idx, int):
+                            locate_method = 'index_including_empty'
+                            locate_data = caption_para_idx
                         else:
-                            # 使用文本定位
-                            caption_text = first_caption_info.get('full_text', 'Fig.')
-                            issues.append({
-                                'module': module_name,
-                                'section': 'numbering',
-                                'messages': messages,
-                                'locate_method': 'text',
-                                'locate_data': caption_text
-                            })
-                            logger.info(f"parse_issues_from_reports: Figure 模块添加编号问题（文本定位），消息数: {len(messages)}")
-                    else:
-                        # 备选方案：从 captions 列表获取
-                        captions = report.get('captions', [])
-                        if captions:
-                            first_caption = captions[0]
-                            caption_text = first_caption.get('full_text', 'Fig.')
-                            issues.append({
-                                'module': module_name,
-                                'section': 'numbering',
-                                'messages': messages,
-                                'locate_method': 'text',
-                                'locate_data': caption_text
-                            })
-                            logger.info(f"parse_issues_from_reports: Figure 模块添加编号问题（从captions列表，文本定位），消息数: {len(messages)}")
+                            locate_method = 'keyword'
+                            locate_data = caption_text[:20]
+                        issues.append({
+                            'module': module_name,
+                            'section': 'numbering',
+                            'messages': messages,
+                            'locate_method': locate_method,
+                            'locate_data': locate_data
+                        })
             
             # 2. 处理每张图片的问题（支持新的报告结构）
             figures = report.get('figures', [])
-            for fig_report in figures:
-                fig_idx = fig_report.get('figure_index', 0)
-                para_idx = fig_report.get('paragraph_index', 0)
+            
+            # Fallback: 如果figures列表为空，但有errors，则从errors中生成批注
+            if not figures and report.get('errors'):
+                print(f"  ! Figure模块：使用fallback模式从errors生成批注")
                 
-                # 获取标题信息（如果有）
-                has_caption = fig_report.get('has_caption', False)
-                caption_info = fig_report.get('caption_info') if has_caption else None
+                # 按图片编号分组errors
+                from collections import defaultdict
+                errors_by_fig = defaultdict(list)
+                general_errors = []
                 
-                # 标题相关的问题 → 批注在标题段落
-                caption_messages = []
-                format_check = fig_report.get('format_check', {})
-                if isinstance(format_check, dict) and not format_check.get('ok', False):
-                    caption_messages.extend(format_check.get('messages', []))
-                
-                if caption_messages and has_caption:
-                    # 批注在标题上
-                    # 优先使用段落索引定位（更准确）
-                    caption_para_idx = caption_info.get('paragraph_index')
-                    if caption_para_idx is not None:
-                        issues.append({
-                            'module': module_name,
-                            'section': f'figure{fig_idx}_caption',
-                            'messages': caption_messages,
-                            'locate_method': 'index',
-                            'locate_data': caption_para_idx
-                        })
-                        logger.info(f"parse_issues_from_reports: Figure 模块添加标题格式问题 - figure{fig_idx}, para_idx: {caption_para_idx}, 消息数: {len(caption_messages)}")
+                for err in report.get('errors', []):
+                    desc = err.get('description', '')
+                    snippet = err.get('text_snippet', 'N/A')
+                    
+                    # 尝试从描述中提取图片编号
+                    fig_match = re.match(r'Fig\.(\d+)', desc) or re.match(r'Fig\.(\d+)', snippet)
+                    if fig_match:
+                        fig_num = int(fig_match.group(1))
+                        errors_by_fig[fig_num].append(f"• {desc}")
+                    elif re.search(r'第(\d+)张图片', desc):
+                        fig_match = re.search(r'第(\d+)张图片', desc)
+                        fig_num = int(fig_match.group(1))
+                        errors_by_fig[fig_num].append(f"• {desc}")
                     else:
-                        # 如果没有段落索引，使用文本定位（比关键字定位更准确）
-                        caption_text = caption_info.get('full_text', f'Fig.{caption_info.get("number", fig_idx)}')
-                        issues.append({
-                            'module': module_name,
-                            'section': f'figure{fig_idx}_caption',
-                            'messages': caption_messages,
-                            'locate_method': 'text',
-                            'locate_data': caption_text
-                        })
-                        logger.info(f"parse_issues_from_reports: Figure 模块添加标题格式问题（文本定位） - figure{fig_idx}, 消息数: {len(caption_messages)}")
+                        general_errors.append(f"• {desc}")
                 
-                # 图片本身的问题 → 批注在图片段落
-                picture_messages = []
-                
-                # 图片对齐等问题
-                picture_check = fig_report.get('picture_check', {})
-                if isinstance(picture_check, dict) and not picture_check.get('ok', False):
-                    picture_messages.extend(picture_check.get('messages', []))
-                
-                # 图表内容问题
-                content_check = fig_report.get('content_check', {})
-                if isinstance(content_check, dict) and not content_check.get('ok', False):
-                    if content_check.get('is_chart', False):
-                        picture_messages.extend(content_check.get('messages', []))
-                
-                if picture_messages:
-                    # 批注在图片段落（使用段落索引）
+                # 为每个图片编号创建批注
+                for fig_num in sorted(errors_by_fig.keys()):
+                    messages = errors_by_fig[fig_num]
+                    
+                    # 查找对应错误的text_snippet作为定位关键字
+                    # text_snippet通常包含标题文本（如"Fig. 2 Dynamic model..."）
+                    locate_keyword = None
+                    for err in report.get('errors', []):
+                        desc = err.get('description', '')
+                        snippet = err.get('text_snippet', '')
+                        if f'Fig.{fig_num}' in desc and snippet and snippet != 'N/A':
+                            # 使用标题文本的前30字符，这样能精确匹配标题段落
+                            locate_keyword = snippet[:30]
+                            break
+                    
+                    # 如果没有找到有效的snippet，回退到 'Fig. X ' （注意末尾空格，避免匹配Fig. X1）
+                    if not locate_keyword:
+                        locate_keyword = f'Fig. {fig_num} '
+                    
                     issues.append({
                         'module': module_name,
-                        'section': f'figure{fig_idx}_picture',
-                        'messages': picture_messages,
-                        'locate_method': 'index',
-                        'locate_data': para_idx
+                        'section': f'figure{fig_num}_errors',
+                        'messages': messages,
+                        'locate_method': 'keyword',
+                        'locate_data': locate_keyword
                     })
-    
+                
+                # 通用错误（如编号连续性）定位到第一个图片标题
+                if general_errors:
+                    issues.append({
+                        'module': module_name,
+                        'section': 'figure_general_errors',
+                        'messages': general_errors,
+                        'locate_method': 'keyword',
+                        'locate_data': 'Fig. 1 '  # 定位到第一个标题（注意末尾空格）
+                    })
+            else:
+                # 正常处理每张图片
+                for fig_report in figures:
+                    fig_idx = fig_report.get('figure_index', 0)
+                    para_idx = fig_report.get('paragraph_index', 0)
+                    
+                    # 获取标题信息（如果有）
+                    has_caption = fig_report.get('has_caption', False)
+                    caption_info = fig_report.get('caption_info') if has_caption else None
+                    
+                    # 标题相关的问题 → 批注在标题段落
+                    caption_messages = []
+                    format_check = fig_report.get('format_check', {})
+                    if isinstance(format_check, dict) and not format_check.get('ok', False):
+                        caption_messages.extend(format_check.get('messages', []))
+                    
+                    if caption_messages and has_caption:
+                        # 批注在标题上
+                        caption_text = caption_info.get('full_text', f'Fig.{caption_info.get("number", fig_idx)}')[:30]
+                        caption_para_idx = caption_info.get('paragraph_index') if isinstance(caption_info, dict) else None
+                        if isinstance(caption_para_idx, int):
+                            locate_method = 'index_including_empty'
+                            locate_data = caption_para_idx
+                        else:
+                            locate_method = 'keyword'
+                            locate_data = caption_text
+                        issues.append({
+                            'module': module_name,
+                            'section': f'figure{fig_idx}_caption',
+                            'messages': caption_messages,
+                            'locate_method': locate_method,
+                            'locate_data': locate_data
+                        })
+                    
+                    # 图片本身的问题 → 批注在图片段落
+                    picture_messages = []
+                    
+                    # 图片对齐等问题
+                    picture_check = fig_report.get('picture_check', {})
+                    if isinstance(picture_check, dict) and not picture_check.get('ok', False):
+                        picture_messages.extend(picture_check.get('messages', []))
+                    
+                    # 图表内容问题
+                    content_check = fig_report.get('content_check', {})
+                    if isinstance(content_check, dict) and not content_check.get('ok', False):
+                        if content_check.get('is_chart', False):
+                            picture_messages.extend(content_check.get('messages', []))
+                    
+                    if picture_messages:
+                        # 批注在图片段落（使用段落索引）
+                        if isinstance(para_idx, int) and para_idx >= 0:
+                            locate_method = 'index_including_empty'
+                            locate_data = para_idx
+                        elif isinstance(caption_info, dict) and isinstance(caption_info.get('paragraph_index'), int):
+                            locate_method = 'index_including_empty'
+                            locate_data = caption_info.get('paragraph_index')
+                        else:
+                            locate_method = 'keyword'
+                            locate_data = (caption_info.get('full_text', 'Fig.')[:20] if isinstance(caption_info, dict) else 'Fig.')
+
+                        issues.append({
+                            'module': module_name,
+                            'section': f'figure{fig_idx}_picture',
+                            'messages': picture_messages,
+                            'locate_method': locate_method,
+                            'locate_data': locate_data
+                        })
+
         elif module_name == 'Chinese_section':
             # 为中文部分的每个子项添加精确定位
+            details = report.get('details', {})
             for section_key, section_value in report.items():
-                if section_key in ['summary', 'affiliations_detail'] or not isinstance(section_value, dict) or section_value.get('ok', True):
+                if section_key in ['summary', 'affiliations_detail', 'details'] or not isinstance(section_value, dict) or section_value.get('ok', True):
                     continue
 
                 messages = section_value.get('messages', [])
                 if not messages:
                     continue
 
-                locate_method = 'keyword'
-                locate_data = ''
+                locate_method = 'index'
+                locate_data = None
 
                 if section_key == 'chinese_title_format':
-                    # 从报告的 'details' 中获取标题文本用于定位
-                    title_text = report.get('details', {}).get('title_text', '')
-                    locate_data = title_text[:30] if title_text else '用于高效电催化析氢反应'
+                    locate_data = details.get('title_index')
                 elif section_key == 'chinese_author_format':
-                    locate_data = '刘   影'
+                    locate_data = details.get('author_index')
                 elif section_key == 'chinese_affiliation_format':
-                    locate_data = '东华大学'
+                    locate_data = details.get('affiliation_index')
                 elif section_key == 'chinese_abstract_format':
-                    locate_data = '摘   要'
+                    locate_data = details.get('abstract_index')
                 elif section_key == 'chinese_keywords_format':
-                    locate_data = '关键词'
+                    locate_data = details.get('keywords_index')
 
-                if locate_data:
+                # 兼容旧结构：如果details缺失索引，回退到keyword定位
+                if locate_data is None:
+                    locate_method = 'keyword'
+                    locate_data = ''
+
+                    if section_key == 'chinese_title_format':
+                        # 从报告的 'details' 中获取标题文本用于定位
+                        title_text = report.get('details', {}).get('title_text', '')
+                        locate_data = title_text[:30] if title_text else '用于高效电催化析氢反应'
+                    elif section_key == 'chinese_author_format':
+                        locate_data = '刘   影'
+                    elif section_key == 'chinese_affiliation_format':
+                        locate_data = '东华大学'
+                    elif section_key == 'chinese_abstract_format':
+                        locate_data = '摘   要'
+                    elif section_key == 'chinese_keywords_format':
+                        locate_data = '关键词'
+
+                if locate_data is not None and locate_data != '':
                     issues.append({
                         'module': module_name,
                         'section': section_key,
@@ -1299,6 +1517,7 @@ def parse_issues_from_reports(all_reports):
     # 单独处理分类号不一致的批注
     if 'Classification' in all_reports:
         class_report = all_reports['Classification']
+
         if class_report.get('match_status') == '不一致':
             messages = [
                 f"API建议分类号与原文不一致。",
@@ -1313,10 +1532,12 @@ def parse_issues_from_reports(all_reports):
                 'locate_method': 'keyword',
                 'locate_data': 'CLC number'
             })
+    
+    # 添加从新格式直接生成的issues
+    issues.extend(new_format_issues)
 
     logger.info(f"parse_issues_from_reports: 总共识别出 {len(issues)} 个问题")
     return issues
-
 
 def add_all_comments(doc_path, copy_path, issues_list):
     """
@@ -1418,13 +1639,15 @@ def add_all_comments(doc_path, copy_path, issues_list):
                         paragraph = find_paragraph_by_regex(doc, cfg["title_regex"], re.IGNORECASE)
             elif locate_method == 'index':
                 # 判断是否需要跳过空行
-                # 单位段落、Content标题格式批注、TOC格式批注、Figure批注和Title批注都不应该跳过空行（使用实际索引）
-                skip_empty = ('affiliation_para' not in section_name and 
-                             'Content-format' not in f"{module_name}-{section_name}" and 
-                             'Content-case' not in f"{module_name}-{section_name}" and
-                             module_name != 'TOC' and 
-                             module_name != 'Figure' and
-                             module_name != 'Title')  # TOC、Figure 和 Title 模块不跳过空行，确保准确定位到标题所在行
+                # 单位段落和Content标题格式批注都不应该跳过空行（使用实际索引）
+                skip_empty = (
+                    module_name not in ['Figure', 'Chinese_section', 'Formula']
+                    and 'affiliation_para' not in section_name
+                    and 'Content-format' not in f"{module_name}-{section_name}"
+                    and 'Content-case' not in f"{module_name}-{section_name}"
+                )
+                if extra.get('skip_empty') is False:
+                    skip_empty = False
                 paragraph = find_paragraph_by_index(doc, locate_data, skip_empty=skip_empty)
             elif locate_method == 'text':
                 paragraph = find_paragraph_by_text(doc, locate_data)
@@ -1479,6 +1702,8 @@ def add_all_comments(doc_path, copy_path, issues_list):
                                     if para_idx is not None and abstract_idx is not None and para_idx < abstract_idx:
                                         paragraph = para
                                         break
+            elif locate_method == 'index_including_empty':
+                paragraph = find_paragraph_by_index(doc, locate_data, skip_empty=False)
             
             if paragraph:
                 # 构建批注内容

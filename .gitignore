@@ -4,11 +4,21 @@ __pycache__/
 
 .vscode/
 .idea/
-
 # Uploads and generated files
 backend/uploads/
 backend/mineru_output/
 temp_images/
 logs/
 instance/
+
+# C/S build and local artifacts
+node_modules/
+backend/uploads/format_check/
+backend/services/paper_detect/config_api.py
+backend/extracted_figures/
+backend/services/test/
+cs_data/
+build/
+dist/
+
 backend/logs/app.log
