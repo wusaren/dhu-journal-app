@@ -2036,11 +2036,32 @@ def detect_terms():
                 'message': '临时文件不存在'
             }), 404
         
-        # 执行术语检测
-        result = detect_terms_from_file(temp_file_path)
-        
+        # 语言分流：统计文档前部中文字符占比，中文走 SpanNER 中文术语检测器，否则走英文 SciBERT 检测器
+        def _is_chinese_document(path):
+            try:
+                from docx import Document as _Doc
+                doc = _Doc(path)
+                sample = ''.join(p.text for p in doc.paragraphs[:120])
+                sample = sample.strip()
+                if not sample:
+                    return False
+                cn_chars = sum(1 for ch in sample if '\u4e00' <= ch <= '\u9fff')
+                return cn_chars / len(sample) > 0.15
+            except Exception as lang_err:
+                logger.warning(f"语言检测失败，默认走英文检测器: {lang_err}")
+                return False
+
+        if _is_chinese_document(temp_file_path):
+            from services.spanner import detect_chinese_terms
+            result = detect_chinese_terms(temp_file_path)
+            if result.get('success'):
+                # 兼容英文检测器的 total_terms 字段
+                result['data']['total_terms'] = len(result['data'].get('final_fused_terms', []))
+        else:
+            result = detect_terms_from_file(temp_file_path)
+
         if result.get('success'):
-            logger.info(f"术语检测完成: 共检测到 {result['data']['total_terms']} 个术语")
+            logger.info(f"术语检测完成: 共检测到 {result['data'].get('total_terms', 0)} 个术语")
             
             # 保存结果到JSON文件
             try:

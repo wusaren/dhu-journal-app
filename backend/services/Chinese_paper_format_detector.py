@@ -453,7 +453,7 @@ class ChinesePaperFormatDetector:
             包含所有模块检测结果的字典
         """
         if modules is None:
-            modules = ['Title', 'Abstract','English_Abstract', 'Keywords', 'Content', 'TOC', 'Formula', 'Figure', 'Table', 'References']
+            modules = ['Title', 'Abstract','English_Abstract', 'Keywords', 'Content', 'TOC', 'Formula', 'Figure', 'Table', 'References', 'Chinese_section']
         
         if skip_checks is None:
             skip_checks = {}

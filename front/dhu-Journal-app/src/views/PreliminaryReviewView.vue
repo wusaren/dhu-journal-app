@@ -552,8 +552,11 @@
                 <el-descriptions-item label="检测到术语">
                   <span style="color: #409eff; font-weight: bold;">{{ termDetectResult.data?.total_terms || 0 }}</span>
                 </el-descriptions-item>
-                <el-descriptions-item label="术语变体">
+                <el-descriptions-item v-if="termDetectResult.data?.term_variants" label="术语变体">
                   <span style="color: #f56c6c; font-weight: bold;">{{ termDetectResult.data?.term_variants?.length || 0 }}</span> 个核心术语
+                </el-descriptions-item>
+                <el-descriptions-item v-if="termDetectResult.data?.final_fused_terms" label="中文融合术语">
+                  <span style="color: #67c23a; font-weight: bold;">{{ termDetectResult.data?.final_fused_terms?.length || 0 }}</span> 个（S+NER + IC-Value 融合）
                 </el-descriptions-item>
               </el-descriptions>
             </div>
@@ -583,7 +586,7 @@
               </el-tab-pane>
 
                <!-- Tab 2: SciBERT模型检测的科学术语 -->
-              <el-tab-pane label="SciBERT术语" name="scibert_terms">
+              <el-tab-pane v-if="termDetectResult.data?.scibert_terms" label="SciBERT术语" name="scibert_terms">
                 <div v-if="termDetectResult.data?.scibert_terms?.length > 0">
                   <el-alert
                      title="使用SciBERT深度学习模型识别的科学术语。"
@@ -611,7 +614,7 @@
               </el-tab-pane>
 
               <!-- Tab 3: 智能提取的多词术语 -->
-              <el-tab-pane label="多词术语" name="multi_word_terms">
+              <el-tab-pane v-if="termDetectResult.data?.multi_word_terms" label="多词术语" name="multi_word_terms">
                 <div v-if="termDetectResult.data?.multi_word_terms?.length > 0">
                   <el-alert
                     title="使用N-gram+C-value算法提取多词术语。"
@@ -640,7 +643,7 @@
               </el-tab-pane>
 
                <!-- Tab 4: 所有候选术语 -->
-              <el-tab-pane label="术语列表" name="all_terms">
+              <el-tab-pane v-if="termDetectResult.data?.all_candidate_terms" label="术语列表" name="all_terms">
                 <div v-if="termDetectResult.data?.all_candidate_terms?.length > 0">
                   <el-tag
                     v-for="term in termDetectResult.data.all_candidate_terms"
@@ -654,8 +657,158 @@
                 <el-empty v-else description="未检测到术语" />
               </el-tab-pane>
 
+              <!-- ======== 中文术语检测结果（SpanNER 方案，按字段存在性显示） ======== -->
+
+              <!-- 中文 Tab 1: S+NER 深度学习术语 -->
+              <el-tab-pane v-if="(termDetectResult.data?.sner_terms?.length || 0) > 0" label="S+NER术语" name="sner_terms">
+                <div v-if="termDetectResult.data.sner_terms.length > 0">
+                  <el-alert
+                    title="使用自研 S+NER（RoBERTa span prediction）零样本模型识别的中文术语"
+                    type="primary"
+                    :closable="false"
+                    style="margin-bottom: 15px;"
+                  />
+                  <el-table :data="termDetectResult.data.sner_terms" border stripe>
+                    <el-table-column type="index" label="排名" width="80" align="center" />
+                    <el-table-column prop="term" label="术语" min-width="220">
+                      <template #default="scope">
+                        <el-tag size="large" effect="plain">{{ scope.row.term }}</el-tag>
+                      </template>
+                    </el-table-column>
+                    <el-table-column prop="frequency" label="出现次数" width="100" align="center" />
+                  </el-table>
+                </div>
+                <el-empty v-else description="S+NER 未检测到术语（模型未加载或无结果）" />
+              </el-tab-pane>
+
+              <!-- 中文 Tab 2: IC-Value 统计术语 -->
+              <el-tab-pane v-if="(termDetectResult.data?.icvalue_terms?.length || 0) > 0" label="IC-Value术语" name="icvalue_terms">
+                <div v-if="termDetectResult.data.icvalue_terms.length > 0">
+                  <el-alert
+                    title="IC-Value 术语统计算法（结合 Jieba 分词、领域 IDF 权重与逆向淘汰语言学规则）"
+                    type="success"
+                    :closable="false"
+                    style="margin-bottom: 15px;"
+                  />
+                  <el-table :data="termDetectResult.data.icvalue_terms" border stripe>
+                    <el-table-column type="index" label="排名" width="80" align="center" />
+                    <el-table-column prop="term" label="术语" min-width="220">
+                      <template #default="scope">
+                        <el-tag size="large" effect="plain">{{ scope.row.term }}</el-tag>
+                      </template>
+                    </el-table-column>
+                    <el-table-column prop="freq" label="频率" width="90" align="center" />
+                    <el-table-column prop="icvalue" label="IC-Value" width="110" align="center">
+                      <template #default="scope">
+                        <el-tag type="success">{{ Number(scope.row.icvalue).toFixed(2) }}</el-tag>
+                      </template>
+                    </el-table-column>
+                    <el-table-column prop="idf" label="IDF权重" width="110" align="center">
+                      <template #default="scope">
+                        <el-tag type="info">{{ Number(scope.row.idf).toFixed(2) }}</el-tag>
+                      </template>
+                    </el-table-column>
+                  </el-table>
+                </div>
+                <el-empty v-else description="未检测到统计术语" />
+              </el-tab-pane>
+
+              <!-- 中文 Tab 3: 引号强调术语（含上下文） -->
+              <el-tab-pane v-if="(termDetectResult.data?.quoted_terms_sentences?.length || 0) > 0" label="引号强调" name="quoted_terms">
+                <div v-if="termDetectResult.data.quoted_terms_sentences.length > 0">
+                  <el-alert
+                    title="论文中以引号强调的术语及其所在句子（高置信度，作者刻意强调的新概念）"
+                    type="warning"
+                    :closable="false"
+                    style="margin-bottom: 15px;"
+                  />
+                  <div
+                    v-for="(item, idx) in termDetectResult.data.quoted_terms_sentences"
+                    :key="idx"
+                    style="margin-bottom: 12px; padding: 10px; border: 1px solid #ebeef5; border-radius: 6px;"
+                  >
+                    <el-tag size="large" type="danger" effect="plain" style="margin-bottom: 6px;">{{ item[0] }}</el-tag>
+                    <div style="color: #606266; font-size: 13px; line-height: 1.6;">{{ item[1] }}</div>
+                  </div>
+                </div>
+                <el-empty v-else description="论文中未使用引号强调术语" />
+              </el-tab-pane>
+
+              <!-- 中文 Tab 4: 多路融合最终术语 -->
+              <el-tab-pane v-if="(termDetectResult.data?.final_fused_terms?.length || 0) > 0" label="融合术语" name="fused_terms">
+                <div v-if="termDetectResult.data.final_fused_terms.length > 0">
+                  <el-alert
+                    title="RRF 多路召回融合结果（启发式关键词 + IC-Value 统计 + S+NER 深度学习 + 图结构合并），分数越高越可信"
+                    type="primary"
+                    :closable="false"
+                    style="margin-bottom: 15px;"
+                  />
+                  <el-table :data="termDetectResult.data.final_fused_terms" border stripe>
+                    <el-table-column type="index" label="排名" width="80" align="center" />
+                    <el-table-column prop="term" label="术语" min-width="220">
+                      <template #default="scope">
+                        <el-tag
+                          size="large"
+                          :type="scope.row.score > 0.02 ? 'danger' : scope.row.score > 0.01 ? 'warning' : 'info'"
+                          effect="plain"
+                        >
+                          {{ scope.row.term }}
+                        </el-tag>
+                      </template>
+                    </el-table-column>
+                    <el-table-column prop="score" label="RRF分数" width="120" align="center">
+                      <template #default="scope">
+                        <el-tag type="info">{{ Number(scope.row.score).toFixed(4) }}</el-tag>
+                      </template>
+                    </el-table-column>
+                  </el-table>
+                </div>
+                <el-empty v-else description="融合结果为空" />
+              </el-tab-pane>
+
+              <!-- 中文 Tab 5: 术语一致性检测 -->
+              <el-tab-pane
+                v-if="((termDetectResult.data?.synonym_warnings?.length || 0) + (termDetectResult.data?.context_variances?.length || 0)) > 0"
+                label="一致性检测" name="consistency"
+              >
+                <div v-if="(termDetectResult.data?.synonym_warnings?.length || 0) + (termDetectResult.data?.context_variances?.length || 0) > 0">
+                  <el-alert
+                    title="术语一致性检测：同义词混用（Text2Vec 语义相似度）与上下文含义漂移（WSD 消歧方差）"
+                    type="error"
+                    :closable="false"
+                    style="margin-bottom: 15px;"
+                  />
+
+                  <template v-if="termDetectResult.data?.synonym_warnings?.length > 0">
+                    <h4 style="margin: 10px 0;">疑似同义词混用</h4>
+                    <el-table :data="termDetectResult.data.synonym_warnings" border stripe size="small">
+                      <el-table-column prop="term1" label="术语A" min-width="140" />
+                      <el-table-column prop="term2" label="术语B" min-width="140" />
+                      <el-table-column label="相似度" width="100" align="center">
+                        <template #default="scope">
+                          <el-tag type="danger">{{ Number(scope.row.similarity || 0).toFixed(2) }}</el-tag>
+                        </template>
+                      </el-table-column>
+                    </el-table>
+                  </template>
+
+                  <template v-if="termDetectResult.data?.context_variances?.length > 0">
+                    <h4 style="margin: 16px 0 10px;">上下文含义漂移（方差 &gt; 45）</h4>
+                    <el-table :data="termDetectResult.data.context_variances" border stripe size="small">
+                      <el-table-column prop="term" label="术语" min-width="140" />
+                      <el-table-column prop="variance" label="方差" width="100" align="center">
+                        <template #default="scope">
+                          <el-tag type="warning">{{ Number(scope.row.variance).toFixed(1) }}</el-tag>
+                        </template>
+                      </el-table-column>
+                    </el-table>
+                  </template>
+                </div>
+                <el-empty v-else description="未发现术语一致性问题" />
+              </el-tab-pane>
+
               <!-- Tab 6: 术语变体检测（规范性问题） -->
-              <el-tab-pane label="术语变体" name="term_variants">
+              <el-tab-pane v-if="termDetectResult.data?.term_variants" label="术语变体" name="term_variants">
                 <div v-if="termDetectResult.data?.term_variants?.length > 0">
                   <!-- 遍历每个核心术语及其变体 -->
                   <div 

@@ -22,3 +22,10 @@ build/
 dist/
 
 backend/logs/app.log
+
+# SpanNER 大模型权重（超过 GitHub 100MB 单文件限制 / LFS 免费配额，不入库）
+# 获取方式：SpanNER Release v1.0（sner_terms.ckpt / roberta-cnki-mlm / IDF 词典）+ HuggingFace 镜像（text2vec）
+backend/services/spanner/sner_terms.ckpt
+backend/services/spanner/computer_science_idf.json
+backend/services/spanner/roberta-cnki-mlm/model.safetensors
+backend/services/spanner/text2vec-base-chinese/model.safetensors

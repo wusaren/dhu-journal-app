@@ -484,7 +484,6 @@ def parse_issues_from_reports(all_reports):
                 
                 # 优先级1：检查page_number是否包含段落索引
                 if isinstance(page_num, str):
-                    import re
                     match = re.search(r'段落\s*(\d+)', page_num)
                     if match:
                         para_idx = int(match.group(1))
