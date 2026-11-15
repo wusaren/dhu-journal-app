@@ -1,0 +1,142 @@
+// Real local authentication, private SQLite, parsing and downloads. No API mocks or models.
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const crypto = require('node:crypto')
+const { chromium } = require('playwright')
+const base = process.env.WORKSPACE_LIVE_BASE, output = process.env.WORKSPACE_LIVE_OUTPUT
+if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(base || '') || !output) throw new Error('Run verify_workspace_live.py --writing-only with isolated ports')
+const root = '/api/writing-requirements/draft'
+const digest = raw => crypto.createHash('sha256').update(raw).digest('hex')
+async function main() {
+  await fs.mkdir(path.join(output, 'screenshots'), { recursive: true })
+  const browser = await chromium.launch({ headless: true, channel: 'msedge' })
+  const results = [], errors = [], external = [], audit = []
+  const setup = async (width, username = 'acceptance_student') => {
+    const context = await browser.newContext({ viewport: { width, height: 1000 }, acceptDownloads: true })
+    const page = await context.newPage(); page.setDefaultTimeout(20000)
+    page.on('pageerror', error => errors.push(error.message))
+    await page.route('**/*', route => {
+      if (!['127.0.0.1', 'localhost'].includes(new URL(route.request().url()).hostname)) { external.push(route.request().url()); return route.abort() }
+      return route.continue()
+    })
+    page.on('response', response => { const url = new URL(response.url()); if (url.pathname.startsWith('/api/')) audit.push({ method: response.request().method(), path: url.pathname, status: response.status() }) })
+    const health = await page.request.get(base + '/acceptance/workspace-health')
+    assert.equal((await health.json()).mode, 'isolated_real_workspace')
+    await page.goto(base + '/login', { waitUntil: 'networkidle' })
+    await page.getByPlaceholder('请输入用户名', { exact: true }).fill(username)
+    await page.getByPlaceholder('请输入密码', { exact: true }).fill('acceptance-only-password')
+    await page.locator('.login-form').getByRole('button', { name: '登录', exact: true }).click()
+    await page.getByRole('heading', { name: '写作需求', exact: true }).waitFor()
+    await page.waitForFunction(() => !document.querySelector('.writing-main')?.getAttribute('aria-busy')?.includes('true'))
+    return { page, context }
+  }
+  try {
+    for (const width of [1440, 1024, 390, 320]) {
+      const { page, context } = await setup(width)
+      try {
+        const title = page.getByRole('textbox', { name: '论文题目或研究主题', exact: true })
+        const requirements = page.getByRole('textbox', { name: '写作需求', exact: true })
+        await page.evaluate(() => {
+          const user = JSON.parse(localStorage.getItem('user'))
+          localStorage.setItem(`thesis-workspace:v1:${user.id}:draft`, JSON.stringify({ title: '人工旧版本机草稿', requirements: '原有草稿不自动提交', stage: 'proposal', attachmentName: '旧附件.docx', savedAt: '2026-11-14T12:00:00Z' }))
+        })
+        await page.reload({ waitUntil: 'networkidle' })
+        await page.getByText('发现旧版本机草稿', { exact: true }).waitFor()
+        assert.equal(await title.inputValue(), '', 'Legacy draft must not silently replace server data')
+        await page.getByRole('button', { name: '载入本机草稿', exact: true }).click()
+        assert.equal(await title.inputValue(), '人工旧版本机草稿')
+        assert.equal((await (await page.request.get(base + root)).json()).data.fields.title, '')
+        await title.fill('人工写作需求验收')
+        await requirements.fill('手写需求不可被附件自动覆盖')
+        const original = path.join(output, 'writing-samples/writing.docx')
+        const uploaded = page.waitForResponse(response => new URL(response.url()).pathname === root + '/attachment' && response.request().method() === 'POST')
+        await page.locator('.writing-main input[type=file]').setInputFiles(original)
+        assert.equal((await (await uploaded).json()).success, true)
+        await page.locator('.requirement-attachment').getByText(/已上传并解析/).waitFor()
+        assert.equal(await requirements.inputValue(), '手写需求不可被附件自动覆盖')
+        assert.equal((await (await page.request.get(base + root)).json()).data.fields.title, '', 'Uploading must not save unsaved form fields')
+        await page.getByRole('button', { name: '查看内容', exact: true }).click()
+        const preview = page.locator('.writing-preview')
+        const extracted = page.getByRole('textbox', { name: '附件解析内容', exact: true })
+        await extracted.waitFor()
+        assert.ok((await extracted.inputValue()).includes('章节组织\t研究背景、设计与验证'))
+        await extracted.fill('人工确认：研究背景、系统设计和实验验证。')
+        await preview.getByRole('button', { name: '填入写作需求', exact: true }).click()
+        await page.locator('.el-message-box').getByRole('button', { name: '替换文字', exact: true }).click()
+        await preview.waitFor({ state: 'hidden' })
+        assert.equal(await requirements.inputValue(), '人工确认：研究背景、系统设计和实验验证。')
+        const navigation = page.getByRole('navigation', { name: '学位论文功能' })
+        await navigation.getByRole('button', { name: '论文检测', exact: true }).click()
+        await navigation.getByRole('button', { name: '写作指导', exact: true }).click()
+        assert.equal(await title.inputValue(), '人工写作需求验收', 'Tab switch must retain unsaved fields')
+        await page.getByRole('button', { name: '保存需求', exact: true }).click()
+        await page.getByText('已保存至当前账号', { exact: true }).waitFor()
+        await page.reload({ waitUntil: 'networkidle' })
+        assert.equal(await title.inputValue(), '人工写作需求验收')
+        assert.equal(await requirements.inputValue(), '人工确认：研究背景、系统设计和实验验证。')
+        const downloaded = page.waitForEvent('download')
+        await page.getByRole('link', { name: '下载需求原附件', exact: true }).click()
+        const download = await downloaded, target = path.join(output, `original-${width}.docx`)
+        await download.saveAs(target)
+        assert.equal(digest(await fs.readFile(target)), digest(await fs.readFile(original)))
+        await page.screenshot({ path: path.join(output, `screenshots/writing-${width}.png`), fullPage: true, animations: 'disabled' })
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+
+        const old = (await (await page.request.get(base + root)).json()).data
+        const changed = await page.request.put(base + root, { data: { revision: old.revision, fields: { ...old.fields, title: '另一个页面的更新' } } })
+        assert.equal(changed.status(), 200)
+        await title.fill('当前页面未保存文字')
+        await page.getByRole('button', { name: '保存需求', exact: true }).click()
+        await page.getByText('已保存版本有更新，当前输入未被覆盖。', { exact: true }).waitFor()
+        assert.equal(await title.inputValue(), '当前页面未保存文字')
+        await page.getByRole('button', { name: '重新加载已保存版本', exact: true }).click()
+        await page.locator('.el-message-box').getByRole('button', { name: '重新加载', exact: true }).click()
+        await page.getByText('已保存版本有更新，当前输入未被覆盖。', { exact: true }).waitFor({ state: 'hidden' })
+        assert.equal(await title.inputValue(), '另一个页面的更新')
+
+        const failed = page.waitForResponse(response => new URL(response.url()).pathname === root + '/attachment' && response.request().method() === 'POST')
+        await page.locator('.writing-main input[type=file]').setInputFiles({ name: 'broken.docx', mimeType: 'application/octet-stream', buffer: Buffer.from('Not a valid DOCX') })
+        await page.locator('.el-message-box').getByRole('button', { name: '更换附件', exact: true }).click()
+        assert.equal((await failed).status(), 400)
+        assert.equal((await (await page.request.get(base + root)).json()).data.attachment.id, old.attachment.id)
+        await page.getByRole('button', { name: '移除需求附件', exact: true }).click()
+        await page.locator('.el-message-box').getByRole('button', { name: '移除附件', exact: true }).click()
+        await page.locator('.requirement-attachment').waitFor({ state: 'hidden' })
+        assert.equal(await title.inputValue(), '另一个页面的更新')
+
+        const pdfUpload = page.waitForResponse(response => new URL(response.url()).pathname === root + '/attachment' && response.request().method() === 'POST')
+        await page.locator('.writing-main input[type=file]').setInputFiles(path.join(output, 'writing-samples/writing.pdf'))
+        assert.equal((await (await pdfUpload).json()).success, true)
+        await page.getByText('writing.pdf', { exact: true }).waitFor()
+        await page.getByRole('button', { name: '查看内容', exact: true }).click()
+        await extracted.waitFor(); assert.ok((await extracted.inputValue()).includes('Artificial PDF writing requirements'))
+        await page.screenshot({ path: path.join(output, `screenshots/pdf-preview-${width}.png`), animations: 'disabled' })
+        await preview.getByRole('button', { name: '关闭', exact: true }).click()
+        await preview.waitFor({ state: 'hidden' })
+
+        if (width === 1440) {
+          const other = await setup(1024, 'acceptance_secretary')
+          const privateData = (await (await other.page.request.get(base + root)).json()).data
+          assert.equal(privateData.revision, 0); assert.equal(privateData.attachment, null)
+          assert.equal((await other.page.request.get(base + root + '/attachment/download')).status(), 404)
+          await other.context.close()
+        }
+        await page.locator('.writing-actions').getByRole('button', { name: '清空需求', exact: true }).click()
+        await page.locator('.el-message-box').getByRole('button', { name: '清空需求', exact: true }).click()
+        await page.locator('.requirement-attachment').waitFor({ state: 'hidden' })
+        assert.equal(await title.inputValue(), '')
+        assert.ok(await page.evaluate(() => localStorage.getItem(`thesis-workspace:v1:${JSON.parse(localStorage.getItem('user')).id}:draft`)))
+        assert.equal(await page.getByRole('button', { name: '获取写作建议', exact: true }).isDisabled(), true)
+        results.push({ width, real_upload_docx_pdf: true, explicit_text_apply: true, conflict_preserves_input: true, refresh_restore: true, private_download_hash: true, passed: true })
+      } catch (error) { await page.screenshot({ path: path.join(output, `screenshots/failure-${width}.png`), animations: 'disabled' }); throw error }
+      finally { await context.close() }
+    }
+    assert.deepEqual(errors, []); assert.deepEqual(external, [])
+    assert.equal(audit.filter(row => row.path === '/api/agent/chat').length, 0)
+    assert.equal(audit.filter(row => row.path.startsWith('/api/paper-checks/runs') && row.method === 'POST').length, 0)
+    await fs.writeFile(path.join(output, 'acceptance.json'), JSON.stringify({ results, errors, external, audit, database: 'isolated_sqlite', model_calls: 0 }, null, 2))
+    console.log(JSON.stringify({ passed: true, results, output }))
+  } finally { await browser.close() }
+}
+main().catch(error => { console.error(error); process.exitCode = 1 })

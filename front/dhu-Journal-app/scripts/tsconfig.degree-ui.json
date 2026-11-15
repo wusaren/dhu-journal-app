@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.agent-ui.json",
+  "include": ["../src/views/DegreePapersView.vue", "../src/views/JournalPapersView.vue", "../src/components/ThesisDetectionPane.vue", "../src/stores/degreeWorkspace.ts"]
+}

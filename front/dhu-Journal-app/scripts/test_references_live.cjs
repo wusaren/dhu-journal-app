@@ -1,0 +1,143 @@
+// Real local HTTP and artificial reference files; no model, detector, or mocked API replies.
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const crypto = require('node:crypto')
+const { chromium } = require('playwright')
+const base = process.env.WORKSPACE_LIVE_BASE, output = process.env.WORKSPACE_LIVE_OUTPUT
+if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(base || '') || !output) throw new Error('Use verify_workspace_live.py --references-only')
+const digest = raw => crypto.createHash('sha256').update(raw).digest('hex')
+async function main() {
+  await fs.mkdir(path.join(output, 'screenshots'), { recursive: true })
+  await fs.mkdir(path.join(output, 'downloads'), { recursive: true })
+  const browser = await chromium.launch({ headless: true, channel: 'msedge' })
+  const results = [], errors = [], external = [], audit = []
+  try {
+    for (const width of [1440, 1100, 1024, 390, 320]) {
+      console.log('Reference browsing viewport ' + width)
+      const context = await browser.newContext({ viewport: { width, height: 1000 }, acceptDownloads: true })
+      const page = await context.newPage(); page.setDefaultTimeout(20000)
+      page.on('pageerror', error => errors.push(error.message))
+      await page.route('**/*', route => {
+        const url = new URL(route.request().url())
+        if (!['localhost', '127.0.0.1'].includes(url.hostname)) { external.push(url.href); return route.abort() }
+        return route.continue()
+      })
+      page.on('response', response => { const url = new URL(response.url()); if (url.pathname.startsWith('/api/')) audit.push({ path: url.pathname, method: response.request().method(), status: response.status() }) })
+      const health = await page.request.get(base + '/acceptance/workspace-health')
+      assert.equal((await health.json()).mode, 'isolated_real_workspace')
+      try {
+        await page.goto(base + '/login', { waitUntil: 'networkidle' })
+        await page.getByPlaceholder('请输入用户名', { exact: true }).fill('acceptance_student')
+        await page.getByPlaceholder('请输入密码', { exact: true }).fill('acceptance-only-password')
+        await page.locator('.login-form').getByRole('button', { name: '登录', exact: true }).click()
+        if (width <= 1080) {
+          await page.getByRole('button', { name: '收起助手', exact: true }).click()
+          await page.locator('#agent-sidebar').waitFor({ state: 'hidden' })
+        }
+        const references = page.locator('.writing-references')
+        await references.locator('.reference-list li').first().waitFor()
+        assert.equal(await references.locator('.reference-list li').count(), 4)
+        assert.equal(await references.locator('.reference-count').innerText(), '7')
+        const title = page.getByRole('textbox', { name: '论文题目或研究主题', exact: true })
+        const manualTitle = `人工验证${width}：浏览资料不改变主题`
+        await title.fill(manualTitle)
+        const query = page.getByRole('textbox', { name: '搜索优秀论文', exact: true })
+        const search = async text => {
+          const pending = page.waitForResponse(response => new URL(response.url()).pathname === '/api/knowledge/resources' && new URL(response.url()).searchParams.get('q') === text)
+          pending.catch(() => {})
+          await query.fill(text); await references.getByRole('button', { name: '搜索论文', exact: true }).click(); await pending
+          await references.locator('.reference-loading').waitFor({ state: 'hidden' })
+        }
+        await search('人工作者6')
+        assert.equal(await references.locator('.reference-list li').count(), 1)
+        await references.getByRole('button', { name: '人工参考论文6：论文写作结构与方法研究', exact: true }).waitFor()
+        await search('')
+        const select = async (label, option) => {
+          await references.getByRole('combobox', { name: label, exact: true }).press('Enter')
+          const pending = page.waitForResponse(response => new URL(response.url()).pathname === '/api/knowledge/resources')
+          await page.getByRole('option', { name: option, exact: true }).click(); await pending
+          await references.locator('.reference-loading').waitFor({ state: 'hidden' })
+        }
+        await select('论文评选年度', '2025 年度')
+        assert.equal(await references.locator('.reference-count').innerText(), '6')
+        await references.getByRole('combobox', { name: '论文文件类型', exact: true }).press('Enter')
+        assert.equal(await page.getByRole('option', { name: 'MD', exact: true }).count(), 0, 'Private uploads must not leak into filter facets')
+        await page.keyboard.press('Escape')
+        await select('论文文件类型', 'TXT')
+        await references.getByText('没有匹配的论文', { exact: true }).waitFor()
+        const reset = page.waitForResponse(response => new URL(response.url()).pathname === '/api/knowledge/resources')
+        await references.getByRole('button', { name: '清除筛选', exact: true }).click(); await reset
+        await references.locator('.reference-list li').first().waitFor()
+        const next = page.waitForResponse(response => new URL(response.url()).pathname === '/api/knowledge/resources' && new URL(response.url()).searchParams.get('offset') === '4')
+        await references.locator('.reference-pagination .btn-next').click(); await next
+        await references.getByRole('button', { name: '人工文本论文：图书预约系统', exact: true }).waitFor()
+        assert.equal(await references.locator('.reference-list li').count(), 3)
+        assert.equal(await title.inputValue(), manualTitle)
+
+        await references.getByRole('button', { name: '人工文本论文：图书预约系统', exact: true }).click()
+        const detail = page.locator('.paper-reference-detail')
+        await detail.locator('.paper-text').waitFor()
+        assert.ok((await detail.locator('.paper-text').innerText()).includes('人工论文正文：研究背景、设计与验证。'))
+        await detail.getByRole('button', { name: '关闭', exact: true }).click(); await detail.waitFor({ state: 'hidden' })
+        await references.getByRole('button', { name: '人工参考论文5：论文写作结构与方法研究', exact: true }).click()
+        await detail.getByText('CAJ 正文暂不可在线预览', { exact: true }).waitFor()
+        await detail.getByText('人工作者5', { exact: true }).waitFor()
+        assert.equal(await detail.locator('.paper-text').count(), 0)
+        const original = page.waitForEvent('download')
+        await detail.getByRole('link', { name: '下载原件', exact: true }).click()
+        const download = await original, target = path.join(output, `downloads/original-${width}.caj`)
+        await download.saveAs(target)
+        const metadata = await page.request.get(base + '/api/knowledge/resources/dhu-master-2025-acceptance-5')
+        assert.equal(digest(await fs.readFile(target)), (await metadata.json()).data.resource.sha256)
+        await detail.locator('.detail-title').scrollIntoViewIfNeeded()
+        await page.mouse.move(5, 80)
+        await page.screenshot({ path: path.join(output, `screenshots/reference-detail-${width}.png`), animations: 'disabled' })
+        await detail.getByRole('button', { name: '关闭', exact: true }).click(); await detail.waitFor({ state: 'hidden' })
+        await references.locator('h3').scrollIntoViewIfNeeded()
+        await page.screenshot({ path: path.join(output, `screenshots/reference-list-${width}.png`), animations: 'disabled' })
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+        assert.equal(await page.getByRole('button', { name: '打开论文助手', exact: true }).isVisible(), true)
+        await page.getByRole('button', { name: '保存需求', exact: true }).click()
+        await page.getByText('已保存至当前账号', { exact: true }).waitFor()
+        assert.equal(await page.getByRole('button', { name: '获取写作建议', exact: true }).isDisabled(), false)
+        await search('人工作者5')
+        await select('论文评选年度', '2025 年度')
+        await references.getByRole('link', { name: '查看知识库', exact: true }).click()
+        const catalog = page.locator('.knowledge-view')
+        await catalog.getByRole('button', { name: '人工参考论文5：论文写作结构与方法研究', exact: true }).waitFor()
+        let location = new URL(page.url())
+        assert.equal(location.searchParams.get('kind'), 'excellent_paper')
+        assert.equal(location.searchParams.get('q'), '人工作者5')
+        assert.equal(location.searchParams.get('year'), '2025')
+        assert.equal(await catalog.getByRole('textbox', { name: '搜索知识库', exact: true }).inputValue(), '人工作者5')
+        await page.reload({ waitUntil: 'networkidle' })
+        if (width <= 1080 && await page.getByRole('button', { name: '收起助手', exact: true }).isVisible()) { await page.getByRole('button', { name: '收起助手', exact: true }).click(); await page.locator('#agent-sidebar').waitFor({ state: 'hidden' }) }
+        await catalog.getByRole('button', { name: '人工参考论文5：论文写作结构与方法研究', exact: true }).waitFor()
+        assert.equal(new URL(page.url()).searchParams.get('year'), '2025')
+        await catalog.locator('.knowledge-header').scrollIntoViewIfNeeded()
+        await page.screenshot({ path: path.join(output, `screenshots/knowledge-filtered-${width}.png`), animations: 'disabled' })
+        await catalog.getByRole('button', { name: '清除筛选', exact: true }).click()
+        await catalog.getByText('7 份资料', { exact: true }).waitFor()
+        await catalog.getByRole('tab', { name: /专业术语库/ }).click()
+        await catalog.getByText('暂无专业术语资料', { exact: true }).waitFor()
+        assert.equal(new URL(page.url()).searchParams.get('year'), null)
+        await page.goBack({ waitUntil: 'networkidle' })
+        await catalog.getByText('7 份资料', { exact: true }).waitFor()
+        assert.equal(new URL(page.url()).searchParams.get('kind'), 'excellent_paper')
+        await catalog.getByRole('button', { name: '返回写作指导', exact: true }).click()
+        await title.waitFor()
+        await page.getByText('已保存至当前账号', { exact: true }).waitFor()
+        assert.equal(await title.inputValue(), manualTitle)
+        results.push({ width, passed: true, actual_search_and_filters: true, pagination: true, metadata_not_caj_fulltext: true, original_hash: true, form_preserved: true, knowledge_link_filters: true, refresh_and_back_restore: true, writing_return: true })
+      } catch (error) { await page.screenshot({ path: path.join(output, `screenshots/failure-${width}.png`), animations: 'disabled' }); throw error }
+      finally { await context.close() }
+    }
+    assert.deepEqual(errors, []); assert.deepEqual(external, [])
+    assert.equal(audit.filter(row => row.path === '/api/agent/chat').length, 0)
+    assert.equal(audit.filter(row => row.path === '/api/paper-checks/runs' && row.method === 'POST').length, 0)
+    await fs.writeFile(path.join(output, 'acceptance.json'), JSON.stringify({ results, errors, external, audit, real_http: true, artificial_documents: true, model_calls: 0 }, null, 2))
+    console.log(JSON.stringify({ passed: true, results, output }))
+  } finally { await browser.close() }
+}
+main().catch(error => { console.error(error); process.exitCode = 1 })

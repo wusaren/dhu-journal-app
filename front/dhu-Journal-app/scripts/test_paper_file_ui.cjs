@@ -1,0 +1,20 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const vm = require('node:vm')
+const ts = require('typescript')
+const output = ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../src/api/paperFileService.ts'), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+})
+const exported = {}, calls = []
+vm.runInNewContext(output.outputText, { exports: exported, require: () => ({ default: { get: (...args) => { calls.push(args); return Promise.resolve({ success: true, data: {} }) } } }) })
+assert.equal(exported.wordResultLabel({ checkStatus: 'completed' }), '已保存格式结果')
+assert.equal(exported.wordResultLabel({ checkStatus: 'pending' }), '暂无格式结果')
+assert.equal(exported.wordResultLabel({ checkStatus: null }), '格式状态未记录')
+assert.equal(exported.savedPaperTime(null), '--'); assert.equal(exported.savedPaperTime('invalid'), '--')
+assert.equal(exported.wordFileError({ name: 'paper.docx', size: 30 }), '')
+for (const file of [{ name: 'paper.pdf', size: 30 }, { name: '~$draft.docx', size: 30 }, { name: 'empty.docx', size: 0 }, { name: 'large.docx', size: 10 * 1024 * 1024 + 1 }]) assert.ok(exported.wordFileError(file))
+exported.paperFileService.list({ q: '#42', page: 2, page_size: 10, status: 'completed', format_profile: 'master_thesis' })
+assert.equal(calls.length, 1); assert.equal(calls[0][0], '/paper-checks/files')
+assert.equal(calls[0][1].params.q, '#42')
+console.log('PASS Word metadata labels, invalid dates, empty/temporary/oversized files and paginated read-only API')

@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.app.json",
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "types": ["vite/client"],
+    "baseUrl": "..",
+    "paths": { "@/*": ["src/*"] }
+  },
+  "include": ["../src/App.vue", "../src/components/AgentChatPanel.vue", "../src/components/AgentMessageContent.vue", "../src/components/SingleFormatReport.vue", "../src/views/KnowledgeView.vue"]
+}

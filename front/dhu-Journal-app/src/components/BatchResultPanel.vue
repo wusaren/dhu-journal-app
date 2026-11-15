@@ -1,0 +1,60 @@
+<template>
+  <section class="batch-results" aria-label="批次论文检测结果">
+    <div class="result-heading"><div><h3>批次 #{{ job.id }} · 论文检测结果</h3><span>创建于 {{ formatBatchTime(job.created_at) }} · 本批次阈值 {{ formatRate(job.pass_threshold) }}</span></div><span class="batch-state" :data-state="job.status">{{ batchState(job.status) }}</span></div>
+    <div class="batch-statistics">
+      <div><strong>{{ job.papers.length }}</strong><span>论文记录</span></div><div><strong class="success">{{ counts.thresholdPassed }}</strong><span>达到批次阈值</span></div><div><strong class="revision">{{ counts.needsRevision }}</strong><span>低于阈值</span></div><div><strong class="danger">{{ counts.executionFailed }}</strong><span>检测执行失败</span></div><div><strong>{{ counts.pending }}</strong><span>未完成 / 待核对</span></div>
+    </div>
+    <el-alert v-if="job.papers.length !== job.total_papers" :title="`批次声明 ${job.total_papers} 篇，当前取得 ${job.papers.length} 条论文记录。`" type="warning" :closable="false" />
+    <el-alert v-if="counts.unknownRate" :title="finiteRate(job.pass_threshold) ? `${counts.unknownRate} 篇检测完成但未返回有效通过率，未计入达到或低于阈值的数量。` : '批次阈值无效，未计算达到或低于阈值的数量。'" type="warning" :closable="false" />
+    <div class="result-toolbar"><el-input v-model="query" :prefix-icon="Search" placeholder="姓名、学号或文件名" clearable aria-label="搜索批次论文" /><el-select v-model="filter" aria-label="筛选批次论文结果"><el-option label="全部论文" value="all" /><el-option label="达到批次阈值" value="passed" /><el-option label="低于阈值" value="revision" /><el-option label="执行失败" value="failed" /><el-option label="待检测 / 待核对" value="unknown" /></el-select><span>{{ filtered.length }} 篇</span></div>
+    <el-table :data="pageRows" row-key="id" class="batch-paper-table" empty-text="没有匹配的论文">
+      <el-table-column label="学生与论文" min-width="200"><template #default="{ row }"><div class="paper-identity"><el-icon><Document /></el-icon><div><strong>{{ row.original_filename }}</strong><small>{{ row.student_name || '姓名未记录' }} · {{ row.student_id || '学号未记录' }}</small></div></div></template></el-table-column>
+      <el-table-column label="检测执行" width="105"><template #default="{ row }"><span class="paper-state" :data-state="row.check_status">{{ paperState(row.check_status) }}</span></template></el-table-column>
+      <el-table-column label="通过率" width="85"><template #default="{ row }"><span :class="['rate', thresholdState(row, job.pass_threshold)]">{{ formatRate(row.pass_rate) }}</span></template></el-table-column>
+      <el-table-column label="审核与说明" min-width="160"><template #default="{ row }"><span class="review-state" :data-state="row.review_status">{{ reviewState(row.review_status) }}</span><span v-if="row.error_message" class="paper-error">{{ row.error_message }}</span></template></el-table-column>
+      <el-table-column label="文件" width="170"><template #default="{ row }"><div class="paper-actions"><el-button link :icon="Document" :disabled="!row.original_path || !!downloadKey" @click="download(row, 'original')">原文</el-button><el-button link :icon="Download" :disabled="!row.report_path || !!downloadKey" @click="download(row, 'report')">报告</el-button><el-button link :icon="EditPen" :disabled="!row.annotated_path || !!downloadKey" @click="download(row, 'annotated')">批注</el-button></div></template></el-table-column>
+    </el-table>
+    <div class="mobile-paper-list"><article v-for="paper in pageRows" :key="paper.id"><strong>{{ paper.original_filename }}</strong><small>{{ paper.student_name || '姓名未记录' }} · {{ paper.student_id || '学号未记录' }}</small><div class="mobile-paper-outcome"><span class="paper-state" :data-state="paper.check_status">{{ paperState(paper.check_status) }}</span><span :class="['rate', thresholdState(paper, job.pass_threshold)]">{{ formatRate(paper.pass_rate) }}</span><span class="review-state" :data-state="paper.review_status">{{ reviewState(paper.review_status) }}</span></div><p v-if="paper.error_message" class="paper-error">{{ paper.error_message }}</p><div class="paper-actions"><el-button link :icon="Document" :disabled="!paper.original_path || !!downloadKey" @click="download(paper, 'original')">原文</el-button><el-button link :icon="Download" :disabled="!paper.report_path || !!downloadKey" @click="download(paper, 'report')">报告</el-button><el-button link :icon="EditPen" :disabled="!paper.annotated_path || !!downloadKey" @click="download(paper, 'annotated')">批注</el-button></div></article><el-empty v-if="!pageRows.length" description="没有匹配的论文" :image-size="55" /></div>
+    <el-pagination v-if="filtered.length > 10" v-model:current-page="page" :total="filtered.length" :page-size="10" :pager-count="5" layout="prev, pager, next" class="result-pagination" />
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Document, Download, EditPen, Search } from '@element-plus/icons-vue'
+import type { BatchJobDetail, PaperCheckResult } from '@/api/operatorService'
+import { batchResultCounts, batchState, downloadBatchArtifact, finiteRate, formatBatchTime, formatRate, paperState, reviewState, thresholdState } from '@/api/batchUi'
+
+const props = defineProps<{ job: BatchJobDetail }>()
+const query = ref(''), filter = ref('all'), page = ref(1), downloadKey = ref('')
+const counts = computed(() => batchResultCounts(props.job))
+const filtered = computed(() => props.job.papers.filter(paper => {
+  const text = `${paper.original_filename} ${paper.student_id} ${paper.student_name}`.toLocaleLowerCase()
+  if (!text.includes(query.value.trim().toLocaleLowerCase())) return false
+  if (filter.value === 'all') return true
+  if (filter.value === 'failed') return paper.check_status === 'failed'
+  if (filter.value === 'unknown') return paper.check_status !== 'failed' && thresholdState(paper, props.job.pass_threshold) === 'unknown'
+  return thresholdState(paper, props.job.pass_threshold) === filter.value
+}))
+const pageRows = computed(() => filtered.value.slice((page.value - 1) * 10, page.value * 10))
+watch([query, filter, () => props.job.id], () => { page.value = 1 })
+async function download(paper: PaperCheckResult, kind: 'original' | 'report' | 'annotated') {
+  if (downloadKey.value) return
+  downloadKey.value = `${paper.id}-${kind}`
+  try {
+    await downloadBatchArtifact(`/api/operator/batch/papers/${paper.id}/open-${kind}`,
+      kind === 'original' ? paper.original_filename : `${paper.student_id}_${paper.student_name}_${kind === 'report' ? '检查报告.txt' : '批注文档.docx'}`)
+  } catch (failure: any) { ElMessage.error(failure.message || '下载失败') }
+  finally { downloadKey.value = '' }
+}
+</script>
+
+<style scoped>
+.batch-results { color: #3e4e57; min-width: 0; container-type: inline-size; }.result-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 15px; }.result-heading h3 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }.result-heading > div > span { font-size: 12px; color: #9aa3aa; }.batch-state { font-size: 12px; white-space: nowrap; color: #658978; }.batch-state[data-state=running] { color: #688eaa; }.batch-state[data-state=failed] { color: #b36c62; }.batch-state[data-state=cancelled], .batch-state[data-state=uncertain] { color: #ad945c; }
+.batch-statistics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; padding: 26px 0; }.batch-statistics > div { display: flex; flex-direction: column; gap: 8px; }.batch-statistics strong { font-size: 25px; font-weight: 500; color: #6f7d88; }.batch-statistics span { font-size: 11px; color: #9aabb0; line-height: 1.5; }.batch-statistics .success { color: #4f8d7e; }.batch-statistics .revision { color: #b39a62; }.batch-statistics .danger { color: #b67368; }.batch-results > .el-alert { margin-bottom: 14px; }
+.result-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 8px 0 18px; }.result-toolbar > .el-input { max-width: 320px; }.result-toolbar > .el-select { width: 165px; }.result-toolbar > span { margin-left: auto; font-size: 12px; color: #9aa5ac; }.paper-identity { display: flex; gap: 10px; align-items: center; }.paper-identity > .el-icon { color: #7b9c91; flex-shrink: 0; }.paper-identity strong { display: block; font-size: 12px; font-weight: 500; color: #586873; line-height: 1.7; overflow-wrap: anywhere; }.paper-identity small { display: block; color: #99a3ab; font-size: 11px; line-height: 1.7; margin-top: 4px; }.paper-state, .review-state, .rate { font-size: 12px; color: #9ca5ad; }.paper-state[data-state=completed], .review-state[data-state=reviewed], .rate.passed { color: #608d7c; }.paper-state[data-state=failed] { color: #b06f66; }.review-state[data-state=needs_revision], .rate.revision { color: #a88b54; }.paper-error { display: block; font-size: 11px; line-height: 1.7; margin-top: 5px; color: #b87d71; overflow-wrap: anywhere; }.paper-actions { display: flex; gap: 10px; }.paper-actions .el-button { margin: 0; font-size: 12px; }.result-pagination { justify-content: flex-end; margin-top: 20px; }
+@media (max-width: 600px) { .batch-statistics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 14px; }.batch-statistics strong { font-size: 23px; }.result-heading { flex-direction: column; }.result-toolbar > .el-input { max-width: none; width: 100%; }.result-toolbar > .el-select { flex: 1; }.result-heading h3 { font-size: 15px; } }
+.mobile-paper-list { display: none; }.mobile-paper-list article { padding: 18px 0; border-bottom: 1px solid #e8edf0; }.mobile-paper-list article > strong { display: block; font-size: 12px; line-height: 1.8; font-weight: 500; overflow-wrap: anywhere; color: #5a6c77; }.mobile-paper-list article > small { display: block; font-size: 11px; margin-top: 6px; color: #9ca6af; }.mobile-paper-outcome { display: flex; flex-wrap: wrap; gap: 16px; margin: 14px 0; }.mobile-paper-list .paper-error { margin-bottom: 14px; }.mobile-paper-list .paper-actions { gap: 22px; }
+@container (max-width: 600px) { .batch-paper-table { display: none; }.mobile-paper-list { display: block; }.batch-statistics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 14px; } }
+</style>

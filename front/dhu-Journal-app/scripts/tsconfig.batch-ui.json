@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.agent-ui.json",
+  "include": ["../src/components/BatchDetectionWorkspace.vue", "../src/components/BatchResultPanel.vue", "../src/views/OperatorView.vue", "../src/views/DegreePapersView.vue", "../src/api/operatorService.ts", "../src/api/batchUi.ts"]
+}

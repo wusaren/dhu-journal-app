@@ -1,0 +1,35 @@
+# Python
+.venv-agent-tests/
+.venv-backend/
+.venv-db-recovery/
+.venv-uie/
+.venv-core/
+.uv-cache/
+.uv-python/
+__pycache__/
+*$py.class
+
+.vscode/
+.idea/
+
+# Uploads and generated files
+backend/uploads/
+backend/mineru_output/
+temp_images/
+logs/
+instance/
+backend/logs/app.log
+
+# Private database recovery artifacts (may contain account data)
+backend/backups/database_recovery/
+
+# Local source snapshots are not public release artifacts.
+backend/backups/source_archives/
+
+# Local credentials and acceptance runs must not become source commits.
+.env
+.env.*
+!.env.example
+!.env.sample
+/大模型key.txt
+backend/temp/
