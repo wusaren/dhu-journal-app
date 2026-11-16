@@ -1,7 +1,7 @@
 <template>
   <el-config-provider :locale="zhCn">
-  <section class="check-history" aria-label="账号检测历史">
-    <header class="history-heading"><div><h2>{{ supervisor ? '我的检测历史' : '检测历史' }}</h2><span>当前账号 · 学位论文</span></div><div class="heading-actions"><el-tooltip content="刷新历史"><el-button :icon="Refresh" aria-label="刷新检测历史" :loading="loading" @click="load" /></el-tooltip><el-button :icon="Plus" :disabled="actionBusy" @click="emit('newCheck')">新建检测</el-button></div></header>
+  <section class="check-history" :aria-label="student ? '学生检测历史' : '账号检测历史'">
+    <header class="history-heading"><div><h2>{{ student ? '学生检测历史' : supervisor ? '我的检测历史' : '检测历史' }}</h2><span>{{ student ? `${student.username} · 学位论文 · 只读` : '当前账号 · 学位论文' }}</span></div><div class="heading-actions"><el-tooltip content="刷新历史"><el-button :icon="Refresh" aria-label="刷新检测历史" :loading="loading" @click="load" /></el-tooltip><el-button v-if="!student" :icon="Plus" :disabled="actionBusy" @click="emit('newCheck')">新建检测</el-button></div></header>
     <div class="history-filters">
       <el-input v-model="query" :prefix-icon="Search" maxlength="200" placeholder="搜索论文题目" clearable aria-label="搜索检测历史" @keyup.enter="applyFilters" @clear="applyFilters" />
       <el-select v-model="kind" placeholder="全部检测" clearable aria-label="历史检测类型" @change="applyFilters"><el-option label="格式检测" value="format" /><el-option label="术语检测" value="terms" /></el-select>
@@ -17,7 +17,7 @@
       <el-table-column label="检测时间" width="155"><template #default="{ row }"><span class="time-label">{{ formatTime(row.createdAt) }}</span></template></el-table-column>
       <el-table-column label="执行与结果" min-width="165"><template #default="{ row }"><span class="run-state" :data-state="row.status">{{ stateLabel(row.status) }}</span><small class="scope-label">{{ summary(row) }}</small></template></el-table-column>
       <el-table-column label="操作" width="120" fixed="right"><template #default="{ row }"><div class="row-actions"><el-button link type="primary" @click="view(row)">查看结果</el-button><el-button v-if="row.reportUrl" link :icon="Download" @click="download(row, false)">报告</el-button></div></template></el-table-column>
-      <template #empty><div class="history-empty"><el-icon><Clock /></el-icon><strong>{{ error ? '记录加载失败，请重试' : loggedIn ? '没有匹配的检测记录' : '请先登录' }}</strong><el-button v-if="error" text :icon="Refresh" @click="load">重试</el-button><router-link v-else-if="loggedIn" to="/master-paper-review">查看原论文列表</router-link></div></template>
+      <template #empty><div class="history-empty"><el-icon><Clock /></el-icon><strong>{{ error ? '记录加载失败，请重试' : loggedIn ? '没有匹配的检测记录' : '请先登录' }}</strong><el-button v-if="error" text :icon="Refresh" @click="load">重试</el-button><router-link v-else-if="loggedIn && !student" to="/master-paper-review">查看原论文列表</router-link></div></template>
     </el-table>
     <el-pagination v-if="total" v-model:current-page="page" :page-size="20" :total="total" layout="prev, pager, next" :pager-count="5" class="history-pagination" @current-change="load" />
     <el-collapse v-if="legacy.length" class="legacy-history"><el-collapse-item :title="`本机旧记录 · ${legacy.length} 条（未迁移）`" name="legacy"><el-table :data="legacy"><el-table-column prop="title" label="论文题目" min-width="200" /><el-table-column label="检测类型" width="105"><template #default="{ row }">{{ row.kind === 'format' ? '格式检测' : '术语检测' }}</template></el-table-column><el-table-column label="记录时间" width="155"><template #default="{ row }">{{ formatTime(row.createdAt) }}</template></el-table-column></el-table></el-collapse-item></el-collapse>
@@ -28,7 +28,7 @@
         <template v-if="detail?.record">
           <header class="snapshot-heading"><h3>{{ detail.record.title }}</h3><span class="run-state" :data-state="detail.record.status">{{ stateLabels[detail.record.status] }}</span></header>
           <div class="snapshot-meta"><span>{{ formatTime(detail.record.createdAt) }}</span><span>{{ detail.record.kind === 'format' ? '格式检测' : '术语检测' }} · {{ scopeLabel(detail.record) }}</span><span>轮次 {{ detail.record.id.slice(0, 8) }}</span></div>
-          <WritingOriginSummary v-if="detail.record.writingOrigin" :origin="detail.record.writingOrigin" :openable="!supervisor" :disabled="actionBusy" @open="emit('writingAdvice', $event)" />
+          <WritingOriginSummary v-if="detail.record.writingOrigin && !student" :origin="detail.record.writingOrigin" :openable="!supervisor" :disabled="actionBusy" @open="emit('writingAdvice', $event)" />
           <el-alert v-if="detail.record.status === 'running'" title="该轮检测尚未取得最终结果。关闭详情后可刷新历史；查看记录不会重新启动检测。" type="info" :closable="false" />
           <el-alert v-else-if="!detail.result?.success" :title="detail.result?.message || '本轮执行结果尚待核对，未确认检测完成。'" type="warning" :closable="false" />
           <template v-else>
@@ -39,14 +39,14 @@
           </template>
         </template>
       </div>
-      <template #footer><div class="history-detail-actions"><el-button :disabled="actionBusy" @click="closeDetail">关闭</el-button><el-tooltip v-if="detail?.record" :content="recheckReason || '准备原论文和检测范围，不会自动启动检测'"><span><el-button :icon="Refresh" :loading="actionBusy" :disabled="!!recheckReason || actionBusy" @click="emit('recheck', detail.record)">准备复检</el-button></span></el-tooltip></div></template>
+      <template #footer><div class="history-detail-actions"><el-button :disabled="actionBusy" @click="closeDetail">关闭</el-button><el-tooltip v-if="detail?.record && !student" :content="recheckReason || '准备原论文和检测范围，不会自动启动检测'"><span><el-button :icon="Refresh" :loading="actionBusy" :disabled="!!recheckReason || actionBusy" @click="emit('recheck', detail.record)">准备复检</el-button></span></el-tooltip></div></template>
     </el-dialog>
   </section>
   </el-config-provider>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Clock, Document, Download, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
@@ -57,13 +57,14 @@ import { thesisModules, useDegreeWorkspace } from '@/stores/degreeWorkspace'
 import FormatCheckDetails from './FormatCheckDetails.vue'
 import WritingOriginSummary from './WritingOriginSummary.vue'
 import { isCheckReference, recheckBlockReason } from '@/api/degreeWorkflowUi'
+import { supervisionService, type LinkedStudent } from '@/api/supervisionService'
 
-const props = defineProps<{ supervisor?: boolean; reference?: unknown; actionBusy?: boolean }>()
+const props = defineProps<{ supervisor?: boolean; reference?: unknown; actionBusy?: boolean; student?: LinkedStudent }>()
 const emit = defineEmits<{ newCheck: []; openDetail: [reference: string]; closeDetail: []; recheck: [row: PaperCheckRun]; writingAdvice: [id: string] }>()
 const loggedIn = authService.isLoggedIn(), workspace = useDegreeWorkspace()
 const query = ref(''), kind = ref(''), source = ref(''), dates = ref<string[] | null>(null), page = ref(1)
 const items = ref<PaperCheckRun[]>([]), total = ref(0), loading = ref(false), error = ref('')
-const legacy = computed(() => workspace.history)
+const legacy = computed(() => props.student ? [] : workspace.history)
 const stateLabels: Record<PaperCheckRun['status'], string> = { completed: '检测完成', partial: '部分项目未完成', running: '尚未取得结果', failed: '检测执行失败', uncertain: '执行状态待核对' }
 const stateLabel = (value: PaperCheckRun['status']) => stateLabels[value] || '执行状态待核对'
 const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
@@ -82,8 +83,9 @@ async function load() {
   const request = ++generation
   loading.value = true; error.value = ''
   try {
-    const response = await paperCheckHistoryService.list({ q: query.value.trim(), kind: kind.value || '', source: source.value || '',
-      from_date: dates.value?.[0], to_date: dates.value?.[1], page: page.value, page_size: 20, format_profile: 'master_thesis' })
+    const queryParams = { q: query.value.trim(), kind: kind.value || '', source: source.value || '',
+      from_date: dates.value?.[0], to_date: dates.value?.[1], page: page.value, page_size: 20, format_profile: 'master_thesis' }
+    const response = props.student ? await supervisionService.history(props.student.id, queryParams) : await paperCheckHistoryService.list(queryParams)
     if (request !== generation) return
     if (!response.success || !response.data) throw new Error(response.message || '检测历史加载失败')
     items.value = response.data.items; total.value = response.data.total
@@ -104,7 +106,7 @@ async function viewReference(reference: unknown, force = false) {
   detailOpen.value = true; detailLoading.value = true; detailError.value = ''; detail.value = null; detailModel.value = null
   if (!isCheckReference(reference)) { detailError.value = '检测轮次编号不正确，未读取其他轮次。'; detailLoading.value = false; return }
   try {
-    const response = await paperCheckHistoryService.result(reference)
+    const response = props.student ? await supervisionService.result(props.student.id, reference) : await paperCheckHistoryService.result(reference)
     if (request !== detailGeneration) return
     if (!response.success || !response.data?.record || response.data.record.id !== reference) throw new Error(response.message || '该检测轮次暂不可用，未替换为其他结果。')
     if (response.data.record.formatProfile !== 'master_thesis') throw new Error('该轮次不属于学位论文，请前往对应论文类型查看。')
@@ -126,7 +128,8 @@ watch(() => props.reference, reference => {
 }, { immediate: true })
 async function download(row: PaperCheckRun, annotation: boolean) {
   const url = annotation ? row.annotatedUrl : row.reportUrl
-  if (!url?.startsWith('/api/agent/tasks/')) return
+  const allowed = props.student ? isCheckReference(row.id) && url === `/api/supervision/students/${props.student.id}/runs/${row.id}/artifacts/${annotation ? 'annotation' : 'report'}` : url?.startsWith('/api/agent/tasks/')
+  if (!allowed || !url) return
   try {
     const response = await fetch(url, { credentials: 'include' })
     if (!response.ok) throw new Error(response.status === 404 ? '本轮报告文件已不可用，不会替换为其他轮次的报告。' : '报告下载失败，请确认登录状态后重试')
@@ -136,6 +139,7 @@ async function download(row: PaperCheckRun, annotation: boolean) {
   } catch (failure: any) { ElMessage.error(failure.message || '报告下载失败') }
 }
 onMounted(load)
+onUnmounted(() => { generation++; detailGeneration++ })
 </script>
 
 <style scoped>

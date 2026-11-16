@@ -39,6 +39,7 @@ from blueprints.english_format import english_format_bp
 from blueprints.numeric_consistency import numeric_consistency_bp
 from blueprints.paper_checks import paper_checks_bp
 from blueprints.writing_requirements import writing_requirements_bp
+from blueprints.supervision import supervision_bp
 
 app = Flask(__name__)
 
@@ -131,6 +132,7 @@ app.register_blueprint(english_format_bp)
 app.register_blueprint(numeric_consistency_bp)
 app.register_blueprint(paper_checks_bp)
 app.register_blueprint(writing_requirements_bp)
+app.register_blueprint(supervision_bp)
 from utils.config_loader import UserConfig
 
 def create_default_users():

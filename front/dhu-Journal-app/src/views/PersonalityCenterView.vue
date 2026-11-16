@@ -18,6 +18,8 @@
       </div>
     </el-card>
 
+    <AdvisorLinkSettings v-if="userInfo && userInfo.role !== 'admin'" />
+
     <!-- 功能卡片区域 -->
     <div class="cards-container">
       <!-- 模板配置卡片 -->
@@ -64,6 +66,7 @@ import { ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import TemplateConfigDialog from '../components/TemplateConfigDialog.vue'
 import PasswordChangeDialog from '../components/PasswordChangeDialog.vue'
+import AdvisorLinkSettings from '../components/AdvisorLinkSettings.vue'
 import { authService, type UserDetail } from '../api/authService'
 
 // 用户信息
@@ -169,9 +172,11 @@ onMounted(() => {
 
 .user-details {
   flex: 1;
+  min-width: 0;
 }
 
 .username {
+  overflow-wrap: anywhere;
   color: #333;
   margin: 0 0 8px 0;
   font-size: 20px;
@@ -179,6 +184,7 @@ onMounted(() => {
 }
 
 .email {
+  overflow-wrap: anywhere;
   color: #666;
   margin: 0;
   font-size: 16px;

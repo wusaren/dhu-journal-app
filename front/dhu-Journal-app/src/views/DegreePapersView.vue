@@ -20,11 +20,7 @@
 
       <ThesisCheckHistory v-if="tab === 'history'" :supervisor="role === 'supervisor'" :reference="route.query.run" :action-busy="busy" @new-check="startNewCheck" @open-detail="openHistory" @close-detail="closeHistoryDetail" @recheck="prepareRecheck" @writing-advice="openWritingAdvice" />
 
-      <section v-if="role === 'supervisor' && tab === 'students'" class="student-history">
-        <div class="section-heading"><div><h2>学生检测历史</h2><span class="section-meta">指导学生</span></div><el-tag effect="plain" type="info">师生关联待接入</el-tag></div>
-        <div class="history-toolbar"><el-input v-model="studentQuery" :prefix-icon="Search" placeholder="师生关联待接入" aria-label="搜索学生检测历史" disabled /></div>
-        <el-table :data="[]" empty-text="暂无已关联学生"><el-table-column label="学生 / 学号" min-width="150" /><el-table-column label="论文题目" min-width="230" /><el-table-column label="最近检测" min-width="130" /><el-table-column label="检测结果" min-width="120" /><template #empty><div class="history-empty"><el-icon><User /></el-icon><strong>暂无已关联学生</strong><span>学生检测记录尚未接入</span></div></template></el-table>
-      </section>
+      <SupervisorStudentHistory v-if="role === 'supervisor' && tab === 'students'" />
 
       <section v-if="role === 'secretary'" class="secretary-section">
         <OperatorView embedded :view="tab === 'batch-history' ? 'history' : 'batch'" @busy="busy = $event" @history="selectTab('batch-history')" @new-batch="selectTab('batch')" />
@@ -37,11 +33,12 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Clock, DocumentChecked, Files, FolderOpened, Reading, School, Search, User } from '@element-plus/icons-vue'
+import { Clock, DocumentChecked, Files, FolderOpened, Reading, School, User } from '@element-plus/icons-vue'
 import { authService } from '@/api/authService'
 import { useDegreeWorkspace } from '@/stores/degreeWorkspace'
 import ThesisDetectionPane from '@/components/ThesisDetectionPane.vue'
 import ThesisCheckHistory from '@/components/ThesisCheckHistory.vue'
+import SupervisorStudentHistory from '@/components/SupervisorStudentHistory.vue'
 import WritingRequirementsPane from '@/components/WritingRequirementsPane.vue'
 import PaperReferenceBrowser from '@/components/PaperReferenceBrowser.vue'
 import OperatorView from './OperatorView.vue'
@@ -101,7 +98,6 @@ onBeforeRouteUpdate(() => { if (busy.value) { ElMessage.warning('操作仍在执
 function warnUnsaved(event: BeforeUnloadEvent) { if (writingDirty.value) { event.preventDefault(); event.returnValue = '' } }
 onMounted(() => window.addEventListener('beforeunload', warnUnsaved))
 onUnmounted(() => window.removeEventListener('beforeunload', warnUnsaved))
-const studentQuery = ref('')
 </script>
 
 <style scoped>

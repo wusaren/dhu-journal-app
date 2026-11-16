@@ -33,3 +33,6 @@ backend/backups/source_archives/
 !.env.sample
 /大模型key.txt
 backend/temp/
+backend/config/users.json
+backend/configs/paper_cache/
+backend/images/

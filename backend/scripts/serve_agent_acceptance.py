@@ -66,6 +66,9 @@ def create_app(output, frontend_origin, seed_record=None, secretary_name="accept
                       KNOWLEDGE_CATALOG_DB=str(output / 'knowledge.sqlite3'),
                       KNOWLEDGE_UPLOAD_FOLDER=str(output / 'knowledge_files'))
     app.register_blueprint(knowledge_bp)
+    from blueprints.supervision import supervision_bp
+    app.config['SUPERVISION_DB'] = str(output / 'supervision.sqlite3')
+    app.register_blueprint(supervision_bp)
 
     # Load the original small routes without importing app.py's production DB,
     # Redis configuration, default-user creation or unrelated service startup.

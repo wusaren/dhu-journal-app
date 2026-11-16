@@ -77,9 +77,10 @@ def main():
     scope.add_argument('--student-journey-only', action='store_true', help='Real writing upload -> scoped paper check -> exact history -> prepared recheck')
     scope.add_argument('--writing-links-only', action='store_true', help='Explicit saved-guidance links with real checks and artificial signed snapshots; no model calls')
     scope.add_argument('--check-recovery-only', action='store_true', help='Reload/response-loss recovery through real requests with artificial detector timing')
+    scope.add_argument('--supervision-only', action='store_true', help='Explicit student grants and read-only advisor history over actual routes/checks')
     args = parser.parse_args()
-    prefix = 'check_recovery_live' if args.check_recovery_only else 'writing_links_live' if args.writing_links_only else 'student_journey_live' if args.student_journey_only else 'writing_advice_live' if args.writing_advice_only else 'writing_real_matches_live' if args.writing_real_matches_only else 'writing_matches_live' if args.writing_matches_only else 'knowledge_management_live' if args.knowledge_management_only else 'references_live' if args.references_only else 'writing_live' if args.writing_only else 'workspace_live'
-    output = BACKEND / 'temp' / (prefix + '_20261115_' + uuid4().hex[:8])
+    prefix = 'supervision_live' if args.supervision_only else 'check_recovery_live' if args.check_recovery_only else 'writing_links_live' if args.writing_links_only else 'student_journey_live' if args.student_journey_only else 'writing_advice_live' if args.writing_advice_only else 'writing_real_matches_live' if args.writing_real_matches_only else 'writing_matches_live' if args.writing_matches_only else 'knowledge_management_live' if args.knowledge_management_only else 'references_live' if args.references_only else 'writing_live' if args.writing_only else 'workspace_live'
+    output = BACKEND / 'temp' / (prefix + ('_20261116_' if args.supervision_only else '_20261115_') + uuid4().hex[:8])
     output.mkdir(parents=True)
     for port in (args.back_port, args.front_port):
         with socket.socket() as probe:
@@ -265,13 +266,33 @@ def main():
             else:
                 raise TimeoutError('Acceptance UI did not become ready')
             print('Real HTTP/UI acceptance running in isolated SQLite: ' + str(output), flush=True)
-            script = 'test_check_recovery_live.cjs' if args.check_recovery_only else 'test_writing_links_live.cjs' if args.writing_links_only else 'test_student_journey_live.cjs' if args.student_journey_only else 'test_writing_advice_live.cjs' if args.writing_advice_only else 'test_writing_relevance_live.cjs' if args.writing_real_matches_only else 'test_writing_matches_live.cjs' if args.writing_matches_only else 'test_knowledge_management_live.cjs' if args.knowledge_management_only else 'test_references_live.cjs' if args.references_only else 'test_writing_live.cjs' if args.writing_only else 'test_workspace_live.cjs'
+            script = 'test_supervision_live.cjs' if args.supervision_only else 'test_check_recovery_live.cjs' if args.check_recovery_only else 'test_writing_links_live.cjs' if args.writing_links_only else 'test_student_journey_live.cjs' if args.student_journey_only else 'test_writing_advice_live.cjs' if args.writing_advice_only else 'test_writing_relevance_live.cjs' if args.writing_real_matches_only else 'test_writing_matches_live.cjs' if args.writing_matches_only else 'test_knowledge_management_live.cjs' if args.knowledge_management_only else 'test_references_live.cjs' if args.references_only else 'test_writing_live.cjs' if args.writing_only else 'test_workspace_live.cjs'
             result = subprocess.run([node, str(FRONT / 'scripts' / script)], cwd=FRONT, env=env,
                                     timeout=420, capture_output=True, text=True, encoding='utf-8', creationflags=flags)
             (output / 'browser.log').write_text(result.stdout + '\n' + result.stderr, encoding='utf-8')
             if result.returncode:
                 print(result.stderr[-4000:], flush=True)
                 raise RuntimeError('Live browser acceptance failed; artifacts retained at ' + str(output))
+        if args.supervision_only:
+            from services.paper_check_history import PaperCheckHistory
+            from services.supervision_links import SupervisionLinks
+            from models import User
+            artifacts = artifacts_verified(output)
+            assert before == {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in samples.iterdir()}
+            with app.app_context():
+                assert BatchJob.query.count() == 0 and FormatCheckFile.query.count() == 4
+                owner = User.query.filter_by(username='acceptance_student').one()
+                advisor = User.query.filter_by(username='acceptance_supervisor').one()
+                runs = PaperCheckHistory().catalog(owner.id, {'page_size': '100'})['items']
+                assert len(runs) == 8 and all(row['status'] == 'completed' for row in runs)
+                assert all(sorted(row['modules']) == ['Table', 'Title'] for row in runs)
+                assert not SupervisionLinks().allows(owner, advisor.fs_uniquifier)
+                assert SupervisionLinks().get(owner.fs_uniquifier)['revision'] == 8
+            (output / 'verification.json').write_text(json.dumps(dict(real_routes=True, real_master_detector=True,
+                artificial_documents=True, paid_model_calls=0, production_mysql_used=False, source_originals_unchanged=True,
+                paper_records=4, check_rounds=8, revoked_final_grant=True, artifacts=artifacts), ensure_ascii=False, indent=2), encoding='utf-8')
+            print(json.dumps({'passed': True, 'suite': prefix, 'output': str(output)}, ensure_ascii=False), flush=True)
+            return
         if args.check_recovery_only:
             from services.paper_check_history import PaperCheckHistory
             from models import User

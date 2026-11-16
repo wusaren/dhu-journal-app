@@ -10,7 +10,7 @@ import re
 import subprocess
 import tempfile
 
-from archive_project_source import ROOT, EXTENSIONS, candidates
+from archive_project_source import ROOT, EXTENSIONS, SKIP, candidates
 
 
 PRIVATE_PREFIXES = ('backend/backups/', 'backend/images/', 'backend/backen/',
@@ -25,6 +25,8 @@ SENSITIVE = re.compile(r'\bsk-[A-Za-z0-9]{24,}\b|\bhf_[A-Za-z0-9]{24,}\b|\bAKIA[
 
 def included(relative):
     path = Path(relative)
+    if any(part in SKIP or part.startswith(('.venv', '.uv-')) for part in path.parts[:-1]):
+        return False
     if relative.startswith(PRIVATE_PREFIXES) or path.name in PRIVATE_NAMES:
         return False
     if path.name.startswith('.env'):
