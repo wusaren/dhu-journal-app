@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.agent-ui.json",
+  "include": ["../src/views/KnowledgeView.vue", "../src/components/PaperReferenceBrowser.vue", "../src/api/knowledgeCatalogUi.ts"]
+}

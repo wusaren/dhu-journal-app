@@ -779,7 +779,7 @@ def check_abstract_structure(doc, tpl):
     title_pattern = header_pattern if header_pattern else r'^\s*摘\s要\s*$'
     for idx, paragraph in enumerate(doc.paragraphs):
         text = paragraph.text.strip()
-        if re.match(title_pattern, text):
+        if re.match(title_pattern, text) or re.fullmatch(r'摘\s*要', text):
             title_para = paragraph
             title_idx = idx
             break

@@ -3,8 +3,10 @@ import { ref, computed } from 'vue'
 import { paperService, type Paper, type FilterForm, type Journal } from '@/api/paperService'
 import { journalService } from '@/api/journalService'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useAgentFileStore } from '@/stores/agentFileStore'
 
 export const usePaperStore = defineStore('paper', () => {
+    const agentFiles = useAgentFileStore()
     // 状态
     const allPaperList = ref<Paper[]>([])
     const selectedPapers = ref<Paper[]>([])
@@ -109,6 +111,7 @@ export const usePaperStore = defineStore('paper', () => {
                     ElMessage.info('暂无论文数据')
                 }
             }
+            agentFiles.filesChanged()
         } catch (error: any) {
             console.error('加载论文列表失败:', error)
             // 这里不显示错误消息，因为axios拦截器已经显示了

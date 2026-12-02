@@ -112,7 +112,7 @@ export const authService = {
         console.log('🟡 开始调用 /api/me 接口')
         
         // 由于拦截器直接返回 data，所以这里接收的就是 { user: {...} }
-        const data = await apiClient.get('/me')
+        const data = await apiClient.get<{ user: UserDetail }, { user: UserDetail }>('/me')
         console.log('🟢 直接获取的数据:', data)
         
         if (data && data.user) {

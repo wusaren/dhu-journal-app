@@ -147,6 +147,8 @@ class FileService:
                 
                 logger.info(f"文件上传记录已创建: file_upload.id={file_upload.id}, 原始文件名={filename}, data_id={data_id}")
                 
+                mineru_timeout_result = None
+
                 # 如果是PDF文件，解析并提取真实的论文信息
                 if get_file_type(filename) == 'pdf':
                     logger.info(f"开始解析PDF文件: {file_path}")
@@ -190,6 +192,8 @@ class FileService:
                                     logger.warning(f"MinerU处理完成，但未找到content_list_json_path: {content_list_json_path}")
                             else:
                                 logger.warning(f"MinerU处理失败: {mineru_result.get('message', '未知错误')}")
+                                if mineru_result.get('state') == 'timeout':
+                                    mineru_timeout_result = mineru_result
                         except Exception as mineru_error:
                             logger.error(f"MinerU处理异常: {str(mineru_error)}")
                             import traceback
@@ -459,7 +463,13 @@ class FileService:
                 
                 # 构建返回数据
                 # 如果创建了新期刊，直接使用简洁的提示信息
-                if journal_created and journal:
+                if mineru_timeout_result:
+                    base_message = (
+                        f"文件已上传，但MinerU{mineru_timeout_result['message']}。"
+                        "任务可能仍在处理，请按批次ID查询状态。"
+                    )
+                    logger.warning(base_message)
+                elif journal_created and journal:
                     base_message = f"系统已自动创建新期刊：{journal.title} - {journal.issue}"
                     logger.info(f"✓ 提示用户：{base_message}")
                 else:
@@ -477,15 +487,16 @@ class FileService:
                     papersCount=papers_count,
                     journalCreated=journal_created,
                     journalInfo={'title': journal.title, 'issue': journal.issue},
-                    parsing_status='completed',
-                    parsing_progress=100,
-                    parsing_success=papers_count > 0
+                    parsing_status='timeout' if mineru_timeout_result else 'completed',
+                    parsing_progress=0 if mineru_timeout_result else 100,
+                    parsing_success=not mineru_timeout_result and papers_count > 0,
+                    mineruBatchId=mineru_timeout_result.get('batch_id') if mineru_timeout_result else None
                 )
                 
                 # 添加调试日志，确认响应数据
                 logger.info(f"响应数据 - journalCreated: {response_data.get('journalCreated')}, message: {response_data.get('message', '')[:100]}")
                 
-                if papers_count == 0:
+                if papers_count == 0 or mineru_timeout_result:
                     response_data['warning'] = True
                 
                 return {'success': True, 'data': response_data}

@@ -1,0 +1,18 @@
+[
+  {
+    "id": "topic-match-without-specific-effect",
+    "subject": "人工用例：纸质表单归档的局限如何影响跨年度查阅？",
+    "outcome_type": "application",
+    "sources": [{"citation_id": "K000000000031", "kind": "background",
+      "excerpt": "纸质表单归档在跨年度查阅方面仍存在一定局限，相关细节将在其他小节进一步展开。"}],
+    "expected": []
+  },
+  {
+    "id": "metric-usage-without-meaning",
+    "subject": "人工用例：均方误差(MSE)衡量什么？",
+    "outcome_type": "algorithm",
+    "sources": [{"citation_id": "K000000000032", "kind": "evaluation",
+      "excerpt": "均方误差 MSE 用于评估模型的整体表现，并据此确定进入下一轮复核的模型。"}],
+    "expected": []
+  }
+]

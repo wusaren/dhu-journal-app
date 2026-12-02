@@ -21,14 +21,14 @@ class Config:
         DB_HOST = os.getenv('DB_HOST', 'localhost')
         DB_PORT = os.getenv('DB_PORT', '3306')
         DB_USER = os.getenv('DB_USER', 'root')
-        DB_PASSWORD = os.getenv('DB_PASSWORD', 'zs156987')
+        DB_PASSWORD = os.getenv('DB_PASSWORD', '')
         DB_NAME = os.getenv('DB_NAME', 'journal')
         SQLALCHEMY_DATABASE_URI = f"mysql+pymysql://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
     
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     
     # JWT配置
-    JWT_SECRET_KEY = os.getenv('JWT_SECRET_KEY', 'jwt-secret-string')
+    JWT_SECRET_KEY = os.getenv('JWT_SECRET_KEY', '')
     JWT_ACCESS_TOKEN_EXPIRES = 24 * 60 * 60  # 24小时
     
     # 文件上传配置
@@ -47,6 +47,7 @@ class Config:
     MINERU_OUTPUT_DIR = os.getenv('MINERU_OUTPUT_DIR', 'mineru_output')  # 结果输出目录
     MINERU_ENABLED = os.getenv('MINERU_ENABLED', 'False').lower() == 'true'  # 是否启用MinerU
     USE_MINERU = os.getenv('USE_MINERU', 'False').lower() == 'true'  # 是否在文件上传时使用MinerU
+    MINERU_MAX_WAIT_SECONDS = int(os.getenv('MINERU_MAX_WAIT_SECONDS', '7200'))
 
 
 class DevelopmentConfig(Config):

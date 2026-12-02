@@ -1,0 +1,153 @@
+// Offline acceptance: real UI/Core/checker; artificial DOCX; scripted LLM.
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const { chromium } = require('playwright')
+const output = path.resolve(process.env.ENGLISH_ACCEPTANCE_OUTPUT || path.resolve(__dirname, '../../../backend/temp/english_journal_acceptance_20261028'))
+const evidence = { mode: 'offline_real_ui_core_checker_artificial_docx_scripted_model', cases: [], errors: [] }
+
+async function main() {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true })
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
+  const page = await context.newPage()
+  const panel = page.locator('.agent-panel')
+  page.setDefaultTimeout(30000)
+  page.on('pageerror', error => evidence.errors.push(error.message))
+  await fs.mkdir(path.join(output, 'screenshots'), { recursive: true })
+  const record = name => { evidence.cases.push({ name, passed: true }); console.log('PASS ' + name) }
+  const capture = async name => {
+    await page.waitForFunction(() => !document.querySelector('.el-message'), undefined, { timeout: 6000 }).catch(() => {})
+    return page.screenshot({ path: path.join(output, 'screenshots', name + '.png'), fullPage: true, animations: 'disabled' })
+  }
+  const fresh = async () => {
+    const wait = page.waitForResponse(r => new URL(r.url()).pathname === '/api/agent/conversations' && r.request().method() === 'POST')
+    await panel.getByRole('button', { name: '新建对话', exact: true }).click(); await wait
+    await panel.locator('.message-row').waitFor({ state: 'hidden' })
+  }
+  const send = async text => {
+    if (text) await panel.locator('textarea').fill(text)
+    await page.waitForFunction(() => document.querySelector('.agent-panel .send-button')?.disabled === false)
+    const wait = page.waitForResponse(r => new URL(r.url()).pathname === '/api/agent/chat')
+    await panel.getByRole('button', { name: '发送消息', exact: true }).click()
+    const result = await (await wait).json()
+    assert.equal(result.success, true, JSON.stringify(result))
+    await panel.locator('.thinking').waitFor({ state: 'hidden' })
+    return result
+  }
+  try {
+    await page.goto('http://127.0.0.1:5175/login', { waitUntil: 'networkidle' })
+    await page.getByPlaceholder('请输入用户名').fill('acceptance_secretary')
+    await page.getByPlaceholder('请输入密码').fill('acceptance-only-password')
+    await page.locator('.login-card').getByRole('button', { name: '登录', exact: true }).click()
+    await page.waitForURL(url => !url.pathname.endsWith('/login'))
+    await page.getByRole('menuitem', { name: '英文期刊规范性检测', exact: true }).click()
+    await page.waitForURL('**/english-journal-review')
+    await page.locator('.review-scope').waitFor()
+    const original = await fs.readFile(path.join(output, 'artificial-english-journal.docx'))
+    await page.getByRole('button', { name: '添加论文', exact: true }).click()
+    let dialog = page.getByRole('dialog', { name: '添加论文', exact: true })
+    const title = 'Artificial English journal review ' + Date.now()
+    await dialog.getByPlaceholder('请输入论文标题').fill(title)
+    await dialog.getByPlaceholder('选择提交日期').fill('2026-10-28')
+    await dialog.locator('input[type=file]').setInputFiles(path.join(output, 'artificial-english-journal.docx'))
+    const uploadWait = page.waitForResponse(r => new URL(r.url()).pathname === '/api/paper-format/save-temp')
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    const uploaded = await (await uploadWait).json()
+    assert.ok(uploaded.success, JSON.stringify(uploaded))
+    const fileId = uploaded.data.file_id
+    await dialog.waitFor({ state: 'hidden' })
+    const rows = page.locator('.content-card').first().locator('.el-table__body tr').filter({ hasText: title })
+    await rows.waitFor()
+    const lists = await page.evaluate(async () => {
+      const master = await (await fetch('/api/paper-format/files')).json()
+      const english = await (await fetch('/api/paper-format/files?format_profile=english_journal')).json()
+      return { master: master.data, english: english.data }
+    })
+    assert.equal(lists.master.length, 1)
+    assert.ok(lists.english.some(row => row.id === fileId))
+    assert.ok(!lists.master.some(row => row.id === fileId))
+    record('new_menu_upload_and_separate_english_master_lists')
+    await rows.first().getByRole('button', { name: '审核', exact: true }).click()
+    const review = page.getByRole('dialog', { name: '论文审核', exact: true })
+    await review.getByRole('button', { name: '选择检测模块', exact: true }).click()
+    dialog = page.getByRole('dialog', { name: '选择检测模块', exact: true })
+    assert.equal(await dialog.locator('.el-checkbox-group .el-checkbox').count(), 8)
+    assert.equal(await dialog.getByText('参考文献', { exact: true }).count(), 0)
+    assert.equal(await dialog.getByText('启用图片内容检测', { exact: true }).count(), 0)
+    await capture('01_英文期刊检测模块')
+    await dialog.getByText('全部检测', { exact: true }).click()
+    // The optional Chinese section is not part of this artificial English paper.
+    const optional = dialog.locator('.el-checkbox-group .el-checkbox').last()
+    await optional.click()
+    const checkWait = page.waitForResponse(r => new URL(r.url()).pathname === '/api/english-paper-format/check-all')
+    await dialog.getByRole('button', { name: '开始检测', exact: true }).click()
+    const checked = await (await checkWait).json()
+    assert.equal(checked.success, true, JSON.stringify(checked))
+    assert.equal(checked.data.format_profile, 'english_journal')
+    if (checked.data.unavailable_checks?.length) assert.equal(checked.data.incomplete, true)
+    assert.ok(checked.data.annotated_saved, checked.data.annotation_warning)
+    assert.ok(checked.data.annotation_info.added_comment_count > 0)
+    await review.locator('.format-result').waitFor()
+    await capture('02_英文格式检测结果')
+    const artifacts = await page.evaluate(async id => {
+      await fetch('/api/agent/current-file', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_id: id }) })
+      const report = await fetch(`/api/agent/files/${id}/format-report`)
+      const original = await fetch(`/api/paper-format/open-original/${id}`)
+      const annotated = await fetch(`/api/paper-format/open-annotated/${id}`)
+      return { report: await report.json(), original: Array.from(new Uint8Array(await original.arrayBuffer())),
+        annotatedStatus: annotated.status, annotatedMagic: Array.from(new Uint8Array(await annotated.arrayBuffer()).slice(0, 2)) }
+    }, fileId)
+    assert.match(artifacts.report.data.report_text, /英文期刊论文/)
+    assert.equal(artifacts.report.data.format_profile, 'english_journal')
+    assert.deepEqual(Buffer.from(artifacts.original), original)
+    assert.equal(artifacts.annotatedStatus, 200)
+    assert.deepEqual(artifacts.annotatedMagic, [80, 75])
+    record('real_english_modules_report_annotations_original_unchanged')
+    await review.getByRole('button', { name: '取消', exact: true }).click()
+    await fresh()
+    await rows.first().getByRole('button', { name: '在助手中使用', exact: true }).click()
+    await panel.getByText(/当前英文期刊DOCX/).waitFor()
+    const agentResult = await send('请检查这篇论文格式')
+    assert.equal(agentResult.tool_result.format_check.data.format_profile, 'english_journal')
+    assert.ok(agentResult.execution_trace.some(row => row.action === 'format_check'))
+    await panel.getByText('英文期刊格式检查', { exact: true }).waitFor()
+    await capture('03_Agent调用英文检测器')
+    await panel.getByRole('button', { name: '预览报告', exact: true }).click()
+    dialog = page.getByRole('dialog', { name: '单篇论文格式检测报告', exact: true })
+    await dialog.locator('.report-identity').getByText('英文期刊论文', { exact: true }).waitFor()
+    await capture('04_Agent单篇英文报告')
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+    record('agent_real_core_tool_routes_to_english_and_report_keeps_profile')
+    await fresh()
+    await page.goto('http://127.0.0.1:5175/preliminary-review', { waitUntil: 'networkidle' })
+    const waiting = await send('请按英文期刊规则检查格式')
+    assert.equal(waiting.status, 'awaiting_input')
+    assert.equal(waiting.pending_task.format_profile, 'english_journal')
+    await panel.locator('input[type=file]').setInputFiles(path.join(output, 'artificial-english-journal.docx'))
+    const resumed = await send()
+    assert.equal(resumed.tool_result.format_check.data.format_profile, 'english_journal')
+    assert.equal(resumed.tool_result.term_check, undefined)
+    record('english_profile_continues_after_upload_on_non_english_page')
+    await panel.getByRole('button', { name: '已有论文', exact: true }).click()
+    dialog = page.getByRole('dialog', { name: '选择已有论文', exact: true })
+    await dialog.locator('.el-radio-button__inner').getByText('英文期刊', { exact: true }).click()
+    await dialog.locator('.file-picker-title').first().waitFor()
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 860 })
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+      const box = await dialog.boundingBox()
+      assert.ok(box.x >= 0 && box.x + box.width <= width + 1)
+      await capture('05_英文已有论文选择_' + width)
+      record('english_picker_responsive_' + width)
+    }
+    assert.deepEqual(evidence.errors, [])
+  } catch (error) {
+    evidence.failure = error.stack
+    await capture('failure').catch(() => {})
+    throw error
+  } finally {
+    await fs.writeFile(path.join(output, 'browser_evidence.json'), JSON.stringify(evidence, null, 2))
+    await context.close(); await browser.close()
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1 })

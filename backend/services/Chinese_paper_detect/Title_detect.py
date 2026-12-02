@@ -536,7 +536,7 @@ def find_abstract_start(doc, language='chinese'):
         language: 'chinese' 或 'english'
     返回: 摘要标题的段落索引，如果未找到返回None
     """
-    abstract_header_pattern = r'^\s*摘\s要\s*$' if language == 'chinese' else r"^\s*ABSTRACT\s*$"
+    abstract_header_pattern = r'^\s*摘\s*要\s*$' if language == 'chinese' else r"^\s*ABSTRACT\s*$"
     match_flags = re.IGNORECASE if language == 'english' else 0
     
     for idx, paragraph in enumerate(doc.paragraphs):
@@ -557,19 +557,29 @@ def find_title_paragraph(doc, abstract_idx, language='chinese'):
     if abstract_idx is None or abstract_idx == 0:
         return None, None
     
-    # 从摘要上方开始查找，跳过空段落
-    for i in range(abstract_idx - 1, -1, -1):
+    candidates = []
+    for i in range(abstract_idx - 1, max(-1, abstract_idx - 16), -1):
         paragraph = doc.paragraphs[i]
         text = paragraph.text.strip()
         if text:
             # 检查是否包含中文字符（中文标题）或全大写英文（英文标题）
             if language == 'chinese':
-                if re.search(r'[\u4e00-\u9fff]', text):
-                    return paragraph, i
+                if not re.search(r'[\u4e00-\u9fff]', text) or len(text) < 5:
+                    continue
+                if re.search(r'^(作者|单位|学号|指导教师|导师|专业|研究方向)[:：]|(大学|学院|研究所|专业)$', text):
+                    continue
             else:
                 # 英文标题：检查是否全大写（排除纯数字或特殊符号）
-                if re.search(r'[A-Z]', text) and text.isupper():
-                    return paragraph, i
+                if len(re.findall(r'[A-Za-z]+', text)) < 4 or re.match(r'^(author|university|school|college|department)\b', text, re.I):
+                    continue
+            size = max((r.font.size.pt for r in paragraph.runs if r.font.size), default=0)
+            style = (paragraph.style.name or '').lower()
+            score = (20 if 'title' in style or '标题' in style else 0) + (10 if size >= 16 else 0)
+            score += 3 if len(text) >= 10 else 0
+            candidates.append((score, i, paragraph))
+    if candidates:
+        _, index, paragraph = max(candidates, key=lambda item: (item[0], item[1]))
+        return paragraph, index
     
     return None, None
 
@@ -612,6 +622,7 @@ def check_title_structure(doc, tpl, language=None):
         return report
     
     report['title_paragraph'] = title_para
+    report['title_paragraph_index'] = title_idx
     title_text = title_para.text.strip()
     report['title_text'] = title_text
     

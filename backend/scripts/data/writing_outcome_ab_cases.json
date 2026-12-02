@@ -1,0 +1,83 @@
+[
+  {
+    "id": "edge-policy", "title": "给边缘推理服务器安排多项任务，并按负载调整处理器频率", "direction": "在任务延迟约束下对照调度与能耗表现",
+    "target": "dhu-master-2025-zhangyuhao", "expected_state": "direct", "anchors": ["任务调度", "推理服务", "动态电压频率缩放"],
+    "conditions": [
+      {"text": "边缘推理的任务调度", "kind": "object", "mode": "required", "terms": ["任务调度", "推理任务"]},
+      {"text": "调整工作频率控制能耗", "kind": "method", "mode": "required", "terms": ["动态电压频率缩放", "频率缩放策略", "DVFS"]}
+    ], "variants": {"algorithm": "same", "application": "different"}
+  },
+  {
+    "id": "plant-scan", "title": "扫描植株后的点太密，希望降采样又不丢失叶片形状", "direction": "按器官实例标注茎叶并对照不同采样分辨率",
+    "target": "dhu-master-2025-zhouzhaoyi", "expected_state": "direct", "anchors": ["植物三维点云", "降采样", "器官实例"],
+    "conditions": [
+      {"text": "植物三维扫描形成的点云", "kind": "object", "mode": "required", "terms": ["植物三维点云", "植物点云"]},
+      {"text": "降采样后保留器官形状", "kind": "method", "mode": "required", "terms": ["降采样", "形状感知"]}
+    ], "variants": {"algorithm": "same", "application": "different"}
+  },
+  {
+    "id": "ops-monitor", "title": "预测云服务监控指标并发现异常，做可查看结果的运维工具", "direction": "重点关注时序预测、异常发现以及整合后的系统",
+    "target": "dhu-master-2025-shenzijian", "expected_state": "direct", "anchors": ["运维指标", "异常发现", "智能运维系统"],
+    "conditions": [
+      {"text": "运维指标预测与异常发现", "kind": "object", "mode": "required", "terms": ["运维指标", "时序异常发现"]},
+      {"text": "将分析模型接到可用系统", "kind": "method", "mode": "required", "terms": ["智能运维系统", "异常发现模块"]}
+    ], "variants": {"hybrid": "same", "application": "partial", "algorithm": "partial"}
+  },
+  {
+    "id": "wrist-assessment", "title": "从腕部惯性信号评价静止性手抖，并给出可解释结果", "direction": "参考震颤分级、模型解释与评估平台的写法",
+    "target": "dhu-master-2025-gaozhenyu", "expected_state": "direct", "anchors": ["静止性震颤", "可解释", "帕金森病"],
+    "conditions": [
+      {"text": "静止性震颤的程度评价", "kind": "object", "mode": "required", "terms": ["静止性震颤", "震颤波形"]},
+      {"text": "模型的可解释结果", "kind": "method", "mode": "required", "terms": ["可解释性", "可解释分析", "SHAP"]}
+    ], "variants": {"hybrid": "same", "application": "partial"}
+  },
+  {
+    "id": "embodied-navigation", "title": "移动机器人用自然语言寻找目标，定位后执行抓取", "direction": "想比较导航和抓取的设计以及真实环境实验",
+    "target": "dhu-master-2025-huangjiacui", "expected_state": "direct", "anchors": ["具身导航", "视觉语言导航", "自然语言"],
+    "conditions": [
+      {"text": "机器人具身导航", "kind": "object", "mode": "required", "terms": ["具身导航", "视觉语言导航"]},
+      {"text": "对目标完成抓取", "kind": "method", "mode": "required", "terms": ["具身抓取", "抓取任务"]}
+    ], "variants": {"hybrid": "same", "algorithm": "partial"}
+  },
+  {
+    "id": "existing-label-control", "title": "小样本语义分割中的查询图自支持原型", "direction": "比较查询特征建模与原型提取方法",
+    "target": "dhu-master-2025-wangyicong", "expected_state": "direct", "anchors": ["小样本语义分割", "自支持原型"],
+    "conditions": [
+      {"text": "小样本语义分割", "kind": "object", "mode": "required", "terms": ["小样本语义分割"]},
+      {"text": "查询图的自支持原型", "kind": "method", "mode": "required", "terms": ["自支持原型"]}
+    ], "variants": {"algorithm": "same", "application": "different"}
+  },
+  {
+    "id": "throwing-needs-uncovered-validation", "title": "用机械臂做抓取投掷，同时要求验证狭缝精密插接", "direction": "抓取投掷的验证不能替代插接精度实验",
+    "target": "dhu-master-2025-lianghaotian", "expected_state": "borrow", "forbid_direct": true, "anchors": ["机器人抓取", "投掷"],
+    "conditions": [
+      {"text": "机器人抓取任务", "kind": "object", "mode": "required", "terms": ["机器人抓取", "抓取任务"]},
+      {"text": "抓住后向指定区域投掷", "kind": "method", "mode": "required", "terms": ["投掷"]},
+      {"text": "必须验证狭缝精密插接精度", "kind": "validation", "mode": "required", "terms": ["插接精度", "狭缝插接", "插接公差"]}
+    ], "variants": {"hybrid": "same"}
+  },
+  {
+    "id": "ops-same-field-other-problem", "title": "从运维工单文本中归并重复故障描述", "direction": "需要比较工单语义去重，不能用监控读数预测替代",
+    "forbid_direct": true,
+    "conditions": [
+      {"text": "运维工单中的文本描述", "kind": "object", "mode": "required", "terms": ["工单文本", "运维工单"]},
+      {"text": "归并语义相似的重复工单", "kind": "method", "mode": "required", "terms": ["工单去重", "重复工单"]}
+    ], "variants": {"hybrid": null}
+  },
+  {
+    "id": "city-heat-same-form", "title": "用城市供暖负荷预测安排锅炉和热网", "direction": "算法以外还需有供暖调度工具",
+    "forbid_direct": true,
+    "conditions": [
+      {"text": "小区冬季集中供暖", "kind": "object", "mode": "required", "terms": ["城市供暖", "热网"]},
+      {"text": "预测热负荷以分配锅炉", "kind": "method", "mode": "required", "terms": ["供暖负荷", "锅炉调度"]}
+    ], "variants": {"hybrid": null}
+  },
+  {
+    "id": "intaglio-history-same-form", "title": "明清青花瓷款识的年代考辨", "direction": "需要器物铭文与考古地层的专题研究",
+    "forbid_direct": true,
+    "conditions": [
+      {"text": "青花瓷器的款识文字", "kind": "object", "mode": "required", "terms": ["青花瓷款识", "瓷器款识"]},
+      {"text": "结合考古地层和铭文断代", "kind": "method", "mode": "required", "terms": ["考古地层", "器物铭文"]}
+    ], "variants": {"algorithm": null, "application": null}
+  }
+]

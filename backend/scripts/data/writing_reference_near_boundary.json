@@ -1,0 +1,12 @@
+[
+  {"id":"near-robot-insertion","mode":"near_control","outcome_type":"hybrid","title":"机械臂狭缝精密插接的力控制","direction":"要研究插入过程的接触力和对位误差，不以抓取或投掷成功率代替插接验证"},
+  {"id":"near-robot-handover","mode":"near_control","outcome_type":"hybrid","title":"机器人将水杯交到人手中时的柔顺控制","direction":"重点研究人员接过水杯时的接触力和液体晃动，希望找做过人机交接实验的论文"},
+  {"id":"near-stent-biofilm","mode":"near_control","outcome_type":"application","title":"输尿管支架长期置入后的细菌生物膜","direction":"关注支架表面的细菌定植和耐药性，需要微生物实验，不是结构受力或材料降解仿真"},
+  {"id":"near-segmentation-ct","mode":"near_control","outcome_type":"algorithm","title":"少样本语义分割用于胸部 CT 肺结节","direction":"需要三维体素标注和跨医院验证，希望找实际使用胸部 CT 数据的研究"},
+  {"id":"near-tremor-speech","mode":"near_control","outcome_type":"hybrid","title":"基于手机录音评估帕金森病的语言障碍","direction":"利用朗读中的停顿和发音特征，不使用运动传感器或临床量表作为主要输入"},
+  {"id":"near-energy-cooling","mode":"near_control","outcome_type":"algorithm","title":"边缘服务器的机架液冷能耗优化","direction":"改变冷却液流量和进出口温度，比较散热方案而不是改变计算任务的调度策略"},
+  {"id":"near-plants-infrared","mode":"near_control","outcome_type":"application","title":"从无人机热红外数据估计冠层含水率","direction":"关注植株水分胁迫与温度反演，希望参考温度实测和含水率标定实验"},
+  {"id":"near-points-stone","mode":"near_control","outcome_type":"algorithm","title":"用三维点云识别古建石雕的风化区域","direction":"希望参考真实石雕扫描及病害识别验证，不是把植物按器官划分"},
+  {"id":"near-positive-robot","mode":"near_positive","outcome_type":"hybrid","title":"机器人抓稳物体后朝指定区域抛掷","direction":"对比仿真训练与机械臂真实环境的验证过程","expected":"dhu-master-2025-lianghaotian","anchors":["投掷","抓取质量","真实环境"]},
+  {"id":"near-positive-wearable","mode":"near_positive","outcome_type":"hybrid","title":"基于腕部惯性数据的静止性手抖分级","direction":"评估程度并给出可解释结果，希望参考信号处理和验证步骤","expected":"dhu-master-2025-gaozhenyu","anchors":["震颤","惯性传感器","可解释"]}
+]

@@ -6,7 +6,22 @@ const routes: Array<RouteRecordRaw> = [
   {
     path: '/',
     name: 'Home',
-    component: () => import('@/views/HomeView.vue') // 懒加载
+    redirect: '/degree-papers'
+  },
+  {
+    path: '/degree-papers',
+    name: 'DegreePapers',
+    component: () => import('@/views/DegreePapersView.vue')
+  },
+  {
+    path: '/journal-papers',
+    name: 'JournalPapers',
+    component: () => import('@/views/JournalPapersView.vue')
+  },
+  {
+    path: '/journal-overview',
+    name: 'JournalOverview',
+    component: () => import('@/views/HomeView.vue')
   },
   {
     path: '/about',
@@ -22,6 +37,11 @@ const routes: Array<RouteRecordRaw> = [
     path: '/register',
     name: 'Register',
     component: () => import('@/views/RegisterView.vue')
+  },
+  {
+    path: '/agent-system',
+    name: 'AgentSystem',
+    component: () => import('@/views/AgentSystemView.vue')
   },
   {
     path: '/paper-management',
@@ -59,9 +79,24 @@ const routes: Array<RouteRecordRaw> = [
     component: () => import('@/views/PreliminaryReviewView.vue')
   },
   {
+    path: '/english-journal-review',
+    name: 'EnglishJournalReview',
+    component: () => import('@/views/EnglishJournalReviewView.vue')
+  },
+  {
     path: '/operator',
     name: 'Operator',
     component: () => import('@/views/OperatorView.vue')
+  },
+  {
+    path: '/numeric-consistency',
+    name: 'NumericConsistency',
+    component: () => import('@/views/NumericConsistencyView.vue')
+  },
+  {
+    path: '/knowledge',
+    name: 'Knowledge',
+    component: () => import('@/views/KnowledgeView.vue')
   },
   // 可以继续添加更多路由...
 ]

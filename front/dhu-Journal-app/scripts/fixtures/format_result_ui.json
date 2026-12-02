@@ -1,0 +1,35 @@
+{
+  "summary": { "total_checks": 7, "passed_checks": 5, "failed_checks": 2, "pass_rate": 71.43 },
+  "results": {
+    "Formula": {
+      "module": "Formula",
+      "checks": {
+        "[公式检测]": { "ok": false, "messages": ["公式（2-1）：公式编号字号应为10.5pt，实际为12pt。", "公式（2-3）：公式编号应右对齐。"] },
+        "[编号]": { "ok": true, "messages": ["公式编号连续。"] }
+      },
+      "summary": []
+    },
+    "Figure": {
+      "module": "Figure",
+      "checks": {
+        "[图检测]": { "ok": false, "messages": ["图2-1：图题应位于图片下方。", "图2-2：缺少正文引用。"] },
+        "[编号]": { "ok": true, "messages": [] }
+      },
+      "summary": []
+    },
+    "Table": {
+      "module": "Table",
+      "checks": { "[表格检测]": { "ok": true, "messages": [] }, "[编号]": { "ok": true, "messages": [] } },
+      "summary": []
+    },
+    "References": {
+      "module": "References",
+      "checks": { "[格式]": { "ok": true, "messages": ["人工验收：已返回参考文献检查记录。"], "expected": "人工验收规则字段", "actual": "人工验收实际值字段", "suggestion": "人工验收建议字段" } },
+      "summary": []
+    },
+    "Content": { "module": "Content", "checks": {}, "error": true, "error_message": "人工验收：正文模块运行中断。", "summary": [] }
+  },
+  "template_snapshot": { "kind": "project_format_templates", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+  "report_download_url": "/api/paper-format/download-report/ui-synthetic-report.txt",
+  "annotated_download_url": "/api/paper-format/download-annotated/ui-synthetic-annotated.docx"
+}

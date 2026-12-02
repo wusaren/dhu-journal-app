@@ -22,6 +22,7 @@ from models import User, Role, Journal, Paper, FileUpload, db, roles_users, user
 from services.journal_service import JournalService
 from services.paper_service import PaperService
 from services.file_service import FileService
+from services.word_file_service import save_word_file
 from services.export_service import ExportService
 # from services.paper_format_service import PaperFormatService
 from services.paper_format_service import ChinesePaperFormatService
@@ -32,6 +33,14 @@ from services.tuiwen_template_service import TuiwenTemplateService
 # 导入管理蓝图
 from blueprints.admin import admin_bp
 from blueprints.operator import operator_bp
+from blueprints.agent import agent_bp
+from blueprints.knowledge import knowledge_bp
+from blueprints.paper_references import paper_references_bp
+from blueprints.english_format import english_format_bp
+from blueprints.numeric_consistency import numeric_consistency_bp
+from blueprints.paper_checks import paper_checks_bp
+from blueprints.writing_requirements import writing_requirements_bp
+from blueprints.supervision import supervision_bp
 
 app = Flask(__name__)
 
@@ -118,6 +127,14 @@ for folder in [UPLOAD_FOLDER, FORMAT_CHECK_FOLDER, FORMAT_CHECK_TEMP_FOLDER, FOR
 security = Security(app, user_datastore)
 app.register_blueprint(admin_bp)
 app.register_blueprint(operator_bp)
+app.register_blueprint(agent_bp)
+app.register_blueprint(knowledge_bp)
+app.register_blueprint(paper_references_bp)
+app.register_blueprint(english_format_bp)
+app.register_blueprint(numeric_consistency_bp)
+app.register_blueprint(paper_checks_bp)
+app.register_blueprint(writing_requirements_bp)
+app.register_blueprint(supervision_bp)
 from utils.config_loader import UserConfig
 
 def create_default_users():
@@ -1298,17 +1315,24 @@ def assign_journal(journal_id):
 
 # 获取所有格式审查文件列表
 @app.route('/api/paper-format/files', methods=['GET'])
+@auth_required()
 def get_format_check_files():
     """获取所有格式审查文件列表"""
     try:
+        from agent.format_profiles import FileFormatProfiles, validate_profile
+        profile = validate_profile(request.args.get('format_profile', 'master_thesis'))
+        profiles = FileFormatProfiles().all()
         files = FormatCheckFile.query.order_by(FormatCheckFile.created_at.desc()).all()
         
         files_data = []
         for file in files:
+            if profiles.get(file.id, 'master_thesis') != profile:
+                continue
             files_data.append({
                 'id': file.id,
                 'fileId': file.id,
                 'title': file.title,
+                'formatProfile': profile,
                 'submitDate': file.submit_date.strftime('%Y-%m-%d'),
                 'tempFilePath': file.temp_file_path,
                 'reportPath': file.report_path,
@@ -1329,7 +1353,8 @@ def get_format_check_files():
             'data': files_data,
             'message': '获取列表成功'
         })
-    
+    except ValueError as e:
+        return jsonify({'success': False, 'message': str(e)}), 400
     except Exception as e:
         logger.error(f"获取格式审查文件列表错误: {str(e)}")
         return jsonify({
@@ -1410,6 +1435,8 @@ def delete_format_check_file(file_id):
         # 删除数据库记录
         db.session.delete(format_check_file)
         db.session.commit()
+        from agent.format_profiles import FileFormatProfiles
+        FileFormatProfiles().delete(file_id)
         
         logger.info(f"已删除格式审查文件记录: ID={file_id}")
         
@@ -1470,9 +1497,13 @@ def review_paper():
 def get_comprehensive_report():
     """获取已审核论文的综合报告"""
     try:
+        from agent.format_profiles import FileFormatProfiles, validate_profile
+        profile = validate_profile(request.args.get('format_profile', 'master_thesis'))
+        profiles = FileFormatProfiles().all()
         files = FormatCheckFile.query.filter(
             FormatCheckFile.review_status.in_(['reviewed', 'needs_revision'])
         ).all()
+        files = [file for file in files if profiles.get(file.id, 'master_thesis') == profile]
 
         if not files:
             return jsonify({'success': True, 'data': None, 'message': '暂无已审核论文'})
@@ -1521,7 +1552,8 @@ def get_comprehensive_report():
             'module_pass_rates': module_pass_rates
         }
         return jsonify({'success': True, 'data': report_data})
-
+    except ValueError as e:
+        return jsonify({'success': False, 'message': str(e)}), 400
     except Exception as e:
         logger.error(f"获取综合报告错误: {str(e)}")
         return jsonify({'success': False, 'message': f'获取综合报告失败: {str(e)}'}), 500
@@ -1529,6 +1561,7 @@ def get_comprehensive_report():
 
 # 保存临时文件
 @app.route('/api/paper-format/save-temp', methods=['POST'])
+@auth_required()
 def save_temp_file():
     """保存上传的文件到临时目录并插入数据库记录"""
     try:
@@ -1546,46 +1579,24 @@ def save_temp_file():
                 'message': '文件名为空'
             }), 400
         
-        # 检查文件类型
-        if not file.filename.endswith('.docx'):
-            return jsonify({
-                'success': False, 
-                'message': '只支持 .docx 格式的文件'
-            }), 400
-        
-        # 获取标题和提交日期
-        title = request.form.get('title', file.filename.replace('.docx', ''))
-        submit_date_str = request.form.get('submit_date', datetime.now().strftime('%Y-%m-%d'))
-        submit_date = datetime.strptime(submit_date_str, '%Y-%m-%d').date()
-        
-        # 保存临时文件到temp目录
-        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        temp_filename = f"{timestamp}_{secure_filename(file.filename)}"
-        temp_path = os.path.join(app.config['FORMAT_CHECK_TEMP_FOLDER'], temp_filename)
-        logger.info(f"保存临时文件: {temp_path}")
-        file.save(temp_path)
-        
-        # 插入数据库记录
-        format_check_file = FormatCheckFile(
-            title=title,
-            submit_date=submit_date,
-            temp_file_path=temp_path,
-            check_status='pending'
+        format_check_file = save_word_file(
+            file, title=request.form.get('title'), submit_date=request.form.get('submit_date'),
+            format_profile=request.form.get('format_profile', 'master_thesis'), owner=current_user.fs_uniquifier
         )
-        db.session.add(format_check_file)
-        db.session.commit()
         
         logger.info(f"格式审查文件记录已创建: ID={format_check_file.id}")
         
         return jsonify({
             'success': True,
             'data': {
-                'temp_file_path': temp_path,
+                'temp_file_path': format_check_file.temp_file_path,
                 'file_id': format_check_file.id
             },
             'message': '文件保存成功'
         })
     
+    except ValueError as e:
+        return jsonify({'success': False, 'message': str(e)}), 400
     except Exception as e:
         db.session.rollback()
         logger.error(f"保存临时文件错误: {str(e)}")

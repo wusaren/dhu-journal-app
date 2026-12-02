@@ -1,0 +1,20 @@
+[
+  {
+    "id": "robot-colloquial-draft",
+    "title": "机器人拿起物体并投到指定区域",
+    "choices": [{"kind": "object", "term": "抓取"}, {"kind": "method", "term": "投掷"}],
+    "expected": {"paper": "dhu-master-2025-lianghaotian", "max_rank": 1, "paper_status": "direct", "reason": "linked_required"}
+  },
+  {
+    "id": "few-shot-colloquial-draft",
+    "title": "只给几张圈好对象的示例图，分割没见过的同类物体",
+    "choices": [{"kind": "object", "term": "小样本语义分割方法"}],
+    "expected": {"paper": "dhu-master-2025-wangyicong", "max_rank": 1, "paper_status": "direct", "reason": "linked_required"}
+  },
+  {
+    "id": "individual-leaf-labeling-draft",
+    "title": "在三维图里给每片叶子编号",
+    "choices": [{"kind": "method", "term": "器官实例智能标注"}],
+    "expected": {"paper": "dhu-master-2025-zhouzhaoyi", "max_rank": 1, "paper_status": "direct", "reason": "linked_required"}
+  }
+]

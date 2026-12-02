@@ -30,15 +30,9 @@ if errorlevel 1 (
 echo OK: Node.js environment is ready
 
 echo.
-echo [3/5] Rebuilding database...
+echo [3/5] Keeping existing database...
 cd /d %~dp0
-python rebuild_database.py
-if errorlevel 1 (
-    echo ERROR: Database rebuild failed
-    pause
-    exit /b 1
-)
-echo OK: Database rebuild completed
+echo OK: Automatic database rebuild is disabled. Existing data will be preserved.
 
 echo.
 echo [4/5] Starting backend service...

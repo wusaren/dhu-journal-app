@@ -630,7 +630,7 @@ def attach_caption_to_table_item(doc, table_item, tpl, body_p_map, debug=None):
                        r'^\s*表\s*(\d+)\s*(?:[-－]|\s+)\s*(\d+)\s*(.*?)\s*$')
     en_pat = rules.get(
     'caption_en_pattern',
-    r'^\s*Table\s*(\d*)\s*[-－–\s]+\s*(\d*)\s*[:：]?\s*(.*?)\s*$'
+    r'^\s*Table\s*(\d+)\s*[-－]\s*(\d+)\s+(.+?)\s*$'
 )
     en_line_pat = r'^\s*Table\b(.*)$'
 

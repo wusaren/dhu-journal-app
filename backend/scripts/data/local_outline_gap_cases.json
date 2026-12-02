@@ -1,0 +1,17 @@
+[
+  {"id":"specific-constraint-without-gap-label", "subject":"人工用例：离线图书终端在存储受限时的查询写法", "outcome_type":"application",
+   "sources":[{"citation_id":"K000000000021","kind":"background","excerpt":"对于存储空间有限的图书检索终端来说，装载全部目录缓存非常困难，超过容量时会丢弃早期索引。"}],
+   "expected":[{"chapter":"background","action":"identify_gap","citation_id":"K000000000021","quote":"对于存储空间有限的图书检索终端来说，装载全部目录缓存非常困难，超过容量时会丢弃早期索引。","anchor":"装载全部目录缓存非常困难"}]},
+  {"id":"adjacent-sentences-keep-the-causal-subject", "subject":"人工用例：用场地预约明细说明夜间需求", "outcome_type":"application",
+   "sources":[{"citation_id":"K000000000022","kind":"background","excerpt":"现有预约应用只导出每日汇总，不记录发生时段。因此管理员无法比较夜间与白天的预约数量。"}],
+   "expected":[{"chapter":"background","action":"identify_gap","citation_id":"K000000000022","quote":"现有预约应用只导出每日汇总，不记录发生时段。因此管理员无法比较夜间与白天的预约数量。","anchor":"无法比较夜间与白天的预约数量"}]},
+  {"id":"english-specific-limitation", "subject":"Artificial example: weekend room scheduling", "outcome_type":"algorithm",
+   "sources":[{"citation_id":"K000000000023","kind":"background","excerpt":"Existing scheduling tools use a daily total. As a result, reviewers cannot distinguish weekend room demand from weekday demand."}],
+   "expected":[{"chapter":"background","action":"identify_gap","citation_id":"K000000000023","quote":"Existing scheduling tools use a daily total. As a result, reviewers cannot distinguish weekend room demand from weekday demand.","anchor":"cannot distinguish weekend room demand"}]},
+  {"id":"stock-limitations-without-an-argument", "subject":"人工用例：给预约终端确定写作方向", "outcome_type":"application",
+   "sources":[{"citation_id":"K000000000024","kind":"background","excerpt":"现有方法仍存在一定的不足和局限，后续将进一步分析不足并讨论适用范围，不在此处展开。"}],"expected":[]},
+  {"id":"negated-and-unverified-limitation", "subject":"人工用例：说明共享储物间的值班记录", "outcome_type":"application",
+   "sources":[{"citation_id":"K000000000025","kind":"background","excerpt":"没有证据表明现有记录在夜间无法使用，调查者尚不能判断是否存在数据缺口。"}],"expected":[]},
+  {"id":"new-method-benefit-is-not-prior-limitation", "subject":"人工用例：优化排队取号登记", "outcome_type":"algorithm",
+   "sources":[{"citation_id":"K000000000026","kind":"background","excerpt":"本研究提出了新的登记安排，能够识别不同队伍的交接时间，并显示每个摊位的调用顺序。"}],"expected":[]}
+]

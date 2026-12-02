@@ -89,6 +89,11 @@ class BatchExcelExportService:
             
             # 写入标题行
             headers = ['序号', '学号', '姓名', '文件名', '检测状态', '审核状态', '通过率', '检测时间', '批注文件', '报告文件', '错误信息']
+            has_terms = any((paper.details_json or {}).get('term_check') for paper in papers)
+            if has_terms:
+                headers.extend(['术语检测', '候选术语数', '疑似新术语数', '相似术语对数'])
+                for col in ('L', 'M', 'N', 'O'):
+                    ws.column_dimensions[col].width = 17
             for col, header in enumerate(headers, 1):
                 cell = ws.cell(row=1, column=col, value=header)
                 cell.font = self.header_font
@@ -125,7 +130,8 @@ class BatchExcelExportService:
                 check_status_map = {
                     'pending': '待检测',
                     'completed': '已完成',
-                    'failed': '失败'
+                    'failed': '失败',
+                    'partial': '部分未完成'
                 }
                 check_status_text = check_status_map.get(paper.check_status, paper.check_status or '')
                 cell_check = ws.cell(row=row, column=5, value=check_status_text)
@@ -144,7 +150,8 @@ class BatchExcelExportService:
                 review_status_map = {
                     'pending': '待审核',
                     'reviewed': '已通过',
-                    'needs_revision': '需修改'
+                    'needs_revision': '需修改',
+                    'not_applicable': '不适用'
                 }
                 review_status_text = review_status_map.get(paper.review_status, paper.review_status or '')
                 cell_review = ws.cell(row=row, column=6, value=review_status_text)
@@ -188,6 +195,13 @@ class BatchExcelExportService:
                 ws.cell(row=row, column=11, value=paper.error_message or '').font = self.cell_font
                 ws.cell(row=row, column=11).alignment = Alignment(horizontal='left', vertical='center')
                 ws.cell(row=row, column=11).border = self.border
+
+                if has_terms:
+                    terms = (paper.details_json or {}).get('term_check') or {}
+                    state = {'pending': '待检测', 'completed': '已完成', 'failed': '未完成'}.get(terms.get('status'), '未选择')
+                    for col, value in enumerate((state, terms.get('total_terms'), terms.get('new_count'), terms.get('similar_count')), 12):
+                        cell = ws.cell(row=row, column=col, value=value)
+                        cell.font, cell.alignment, cell.border = self.cell_font, self.cell_alignment, self.border
                 
                 # 设置数据行高
                 ws.row_dimensions[row].height = 25
@@ -197,9 +211,10 @@ class BatchExcelExportService:
             ws.cell(row=stats_row, column=1, value='统计汇总').font = Font(name='宋体', size=12, bold=True)
             ws.cell(row=stats_row+1, column=1, value=f'总论文数: {batch_job.total_papers}').font = self.cell_font
             ws.cell(row=stats_row+2, column=1, value=f'已检测: {batch_job.processed}').font = self.cell_font
-            ws.cell(row=stats_row+3, column=1, value=f'通过: {batch_job.passed}').font = Font(name='宋体', size=11, color='006600')
+            ws.cell(row=stats_row+3, column=1, value=f'检测执行成功: {batch_job.passed}').font = Font(name='宋体', size=11, color='006600')
             ws.cell(row=stats_row+4, column=1, value=f'需修改: {sum(1 for p in papers if p.review_status == "needs_revision")}').font = Font(name='宋体', size=11, color='CC0000')
-            ws.cell(row=stats_row+5, column=1, value=f'失败: {batch_job.failed}').font = Font(name='宋体', size=11, color='666666')
+            ws.cell(row=stats_row+5, column=1, value=f'检测执行失败: {batch_job.failed}').font = Font(name='宋体', size=11, color='666666')
+            ws.cell(row=stats_row+6, column=1, value=f'审核通过: {sum(1 for p in papers if p.review_status == "reviewed")}').font = Font(name='宋体', size=11, color='006600')
             
             # 添加批次信息
             info_row = stats_row + 7

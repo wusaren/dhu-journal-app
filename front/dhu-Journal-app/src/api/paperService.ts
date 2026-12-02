@@ -63,6 +63,7 @@ export const paperService = {
         formData.append('journalId', journalId)
 
         return await apiClient.post('/upload', formData, {
+            timeout: 0,
             headers: {
                 'Content-Type': 'multipart/form-data'
             }
@@ -77,6 +78,7 @@ export const paperService = {
         formData.append('overwritePaperId', overwritePaperId.toString())
 
         return await apiClient.post('/upload/overwrite', formData, {
+            timeout: 0,
             headers: {
                 'Content-Type': 'multipart/form-data'
             }

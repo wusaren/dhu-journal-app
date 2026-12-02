@@ -2,7 +2,7 @@
   "table_rule": "中文论文表格：中文表题(表{章}-{序} 表名，可选带'（续）'表示续表)下一行紧跟英文表题(Table {章}-{序} Title)。中文表题楷体_GB2312五号不加粗无特殊颜色；英文表题Times New Roman五号不加粗无特殊颜色；表格建议三线表且不加左右边线和内部竖线。续表不计入编号连续性检查。",
   "table_detection_rules": {
     "caption_cn_pattern": "^\\s*表\\s*(\\d+)\\s*[-－]\\s*(\\d+)\\s*(.+?)(?:（续）)?\\s*$",
-    "caption_en_pattern": "^\\s*Table\\s+(\\d+)\\s*[-－]\\s*(\\d+)\\s+(.+?)\\s*$",
+    "caption_en_pattern": "^\\s*Table\\s*(\\d+)\\s*[-－]\\s*(\\d+)\\s+(.+?)\\s*$",
     "caption_cn_forbidden_punct_pattern": "[，。；：、？！……—【】《》“”‘',.!?;:()\\[\\]{}]",
     "table_style": {
       "type": "three_line",
@@ -48,7 +48,7 @@
     "alignment_length_threshold": 20,
     "table_content_alignment_check": false,
     "table_reference_check": true,
-    "caption_en_check": false
+    "caption_en_check": true
   },
   "messages": {
     "table_detection_error": "表格格式检查发现问题",

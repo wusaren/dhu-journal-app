@@ -1,0 +1,5 @@
+[
+  {"resource_id":"dhu-master-2025-liudongchen","sha256":"c5facb72d00bed1b7ef6f96102e55eb0b803d6d53d9e2742c6be65052b36ea93","outcome_type":"application","evidence_ids":["K05475613ea29","K87c36e0cb42c"],"rationale":"工程应用试标：主要成果面向两种支架结构的力学优化和模型验证；包含算法改进，但分类按主要交付成果。"},
+  {"resource_id":"dhu-master-2025-wangyicong","sha256":"b410430b7c9017f2ba945786f5e899882beffac77f43b0ba0d8567db00c88423","outcome_type":"algorithm","evidence_ids":["Ke5af965e630f"],"rationale":"算法研究试标：主要贡献是小样本分割的潜在对象原型和自支持原型方法。"},
+  {"resource_id":"dhu-master-2025-lianghaotian","sha256":"bc1bea7e06aedf3f616934eae94dc3d90a34c460eab83fb0ec254a647f4a8762","outcome_type":"hybrid","evidence_ids":["K7e6097782e03","K7000ca933b5d"],"rationale":"综合型试标：提出抓取和投掷策略，同时有真实机械臂抓取实验。"}
+]

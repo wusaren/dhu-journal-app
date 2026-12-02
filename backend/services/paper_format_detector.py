@@ -43,7 +43,7 @@ class PaperFormatDetector:
         try:
             # 导入检测模块
             from services.paper_detect import Title_detect
-            from services.Chinese_paper_detect import Abstract_detect
+            from services.paper_detect import Abstract_detect
             from services.paper_detect import Keywords_detect
             from services.paper_detect import Content_detect
             from services.paper_detect import Figure_detect

@@ -9,7 +9,8 @@ import json
 import logging
 import shutil
 import threading
-from datetime import datetime
+from uuid import uuid4
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from pathlib import Path
 
@@ -26,10 +27,12 @@ FILENAME_PATTERN = re.compile(r'^([^_\s]+)_([^_\s].*?)_(.+)$')
 class BatchCheckService:
     """批量论文检测服务"""
     
-    def __init__(self):
+    def __init__(self, app=None):
+        from flask import current_app, has_app_context
+        self.app = app or (current_app._get_current_object() if has_app_context() else None)
         self.chinese_service = ChinesePaperFormatService()
         # 批量检测输出基础目录
-        self.batch_output_base = 'uploads/batch_check'
+        self.batch_output_base = self.app.config.get('BATCH_ARTIFACT_ROOT', 'uploads/batch_check') if self.app else 'uploads/batch_check'
         os.makedirs(self.batch_output_base, exist_ok=True)
     
     def parse_filename(self, filename: str) -> Optional[Dict[str, str]]:
@@ -128,12 +131,12 @@ class BatchCheckService:
     def create_batch_output_dir(self) -> str:
         """创建批次输出目录"""
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        batch_dir = os.path.join(self.batch_output_base, f'batch_{timestamp}')
+        batch_dir = os.path.join(self.batch_output_base, f'batch_{timestamp}_{uuid4().hex[:12]}')
         os.makedirs(batch_dir, exist_ok=True)
         return batch_dir
     
     def start_batch_check(self, directory_path: str, pass_threshold: float = 85.0,
-                          modules: Optional[List[str]] = None) -> Dict[str, Any]:
+                          modules: Optional[List[str]] = None, *, check_terms=False) -> Dict[str, Any]:
         """
         启动批量检测任务
         
@@ -146,6 +149,8 @@ class BatchCheckService:
             {'success': bool, 'batch_id': int, 'message': str}
         """
         try:
+            if type(check_terms) is not bool or (modules == [] and not check_terms):
+                return {'success': False, 'message': '请选择至少一个格式模块或术语检测。'}
             # 扫描目录
             scan_result = self.scan_directory(directory_path)
             if not scan_result['success']:
@@ -186,8 +191,9 @@ class BatchCheckService:
                     student_name=file_info['student_name'],
                     original_filename=file_info['filename'],
                     original_path=file_info['path'],
+                    details_json={'term_check': {'status': 'pending'}} if check_terms else None,
                     check_status='pending',
-                    review_status='pending'
+                    review_status='not_applicable' if check_terms and modules == [] else 'pending'
                 )
                 db.session.add(paper_result)
             
@@ -215,7 +221,7 @@ class BatchCheckService:
 
     def start_batch_check_from_files(self, files: List[Dict[str, str]], temp_dir: str,
                                      pass_threshold: float = 85.0,
-                                     modules: Optional[List[str]] = None) -> Dict[str, Any]:
+                                     modules: Optional[List[str]] = None, operator_id=None, *, launch_worker=None, check_terms=False) -> Dict[str, Any]:
         """
         从上传的文件列表启动批量检测任务
 
@@ -229,6 +235,8 @@ class BatchCheckService:
             {'success': bool, 'batch_id': int, 'message': str}
         """
         try:
+            if type(check_terms) is not bool or (modules == [] and not check_terms):
+                return {'success': False, 'message': '请选择至少一个格式模块或术语检测。'}
             if not files:
                 return {'success': False, 'message': '没有论文文件'}
 
@@ -237,6 +245,7 @@ class BatchCheckService:
 
             # 创建批次记录
             batch_job = BatchJob(
+                operator_id=operator_id,
                 directory_path=temp_dir,  # 使用临时目录作为源目录
                 output_path=output_dir,
                 total_papers=len(files),
@@ -248,7 +257,6 @@ class BatchCheckService:
                 started_at=datetime.now()
             )
             db.session.add(batch_job)
-            db.session.commit()
 
             # 为每篇论文创建检测结果记录
             for file_info in files:
@@ -257,26 +265,28 @@ class BatchCheckService:
                 student_output_dir = os.path.join(output_dir, student_dir)
                 os.makedirs(student_output_dir, exist_ok=True)
 
+                original_copy = os.path.join(student_output_dir, uuid4().hex + '_original.docx')
+                shutil.copy2(file_info['path'], original_copy)
+
                 paper_result = PaperCheckResult(
-                    batch_job_id=batch_job.id,
+                    batch_job=batch_job,
                     student_id=file_info['student_id'],
                     student_name=file_info['student_name'],
                     original_filename=file_info['filename'],
-                    original_path=file_info['path'],
+                    original_path=original_copy,
+                    details_json={'term_check': {'status': 'pending'}} if check_terms else None,
                     check_status='pending',
-                    review_status='pending'
+                    review_status='not_applicable' if check_terms and modules == [] else 'pending'
                 )
                 db.session.add(paper_result)
 
+            # Publish the batch and its full paper list in the same transaction.
             db.session.commit()
 
-            # 在后台线程中执行检测
-            thread = threading.Thread(
-                target=self._run_batch_check,
-                args=(batch_job.id, modules),
-                daemon=True
-            )
-            thread.start()
+            if launch_worker:
+                launch_worker(self._run_batch_check, batch_job.id, modules)
+            else:
+                threading.Thread(target=self._run_batch_check, args=(batch_job.id, modules), daemon=True).start()
 
             return {
                 'success': True,
@@ -287,6 +297,7 @@ class BatchCheckService:
             }
 
         except Exception as e:
+            db.session.rollback()
             logger.error(f"启动批量检测失败: {e}")
             return {'success': False, 'message': f'启动批量检测失败: {str(e)}'}
 
@@ -299,11 +310,9 @@ class BatchCheckService:
     
     def _run_batch_check(self, batch_job_id: int, modules: Optional[List[str]] = None):
         """后台执行批量检测"""
-        # 延迟导入app以避免循环依赖
-        import app as flask_app_instance
-
-        # 在应用上下文中运行
-        with flask_app_instance.app.app_context():
+        if self.app is None:
+            raise RuntimeError('Batch processing requires the calling Flask application.')
+        with self.app.app_context():
             try:
                 batch_job = BatchJob.query.get(batch_job_id)
                 if not batch_job:
@@ -312,11 +321,18 @@ class BatchCheckService:
 
                 papers = PaperCheckResult.query.filter_by(batch_job_id=batch_job_id).all()
                 total = len(papers)
-                processed = 0
-                passed = 0
-                failed = 0
+                passed = sum(p.check_status == 'completed' for p in papers)
+                failed = sum(p.check_status in ('failed', 'partial') for p in papers)
+                processed = passed + failed
 
                 for paper in papers:
+                    if paper.check_status != 'pending':
+                        continue
+                    db.session.refresh(batch_job)
+                    if batch_job.status in {'cancelling', 'cancelled'}:
+                        batch_job.status = 'cancelled'
+                        db.session.commit()
+                        break
                     try:
                         # 处理单篇论文
                         result = self.process_single_paper(
@@ -349,8 +365,10 @@ class BatchCheckService:
                         batch_job.failed = failed
                         db.session.commit()
 
-                # 标记批次完成
-                batch_job.status = 'completed'
+                # Honor a stop requested while the last paper was being saved.
+                db.session.refresh(batch_job, with_for_update=True)
+                batch_job.status = 'cancelled' if batch_job.status in {'cancelling', 'cancelled'} else 'completed'
+                batch_job.processed, batch_job.passed, batch_job.failed = processed, passed, failed
                 batch_job.completed_at = datetime.now()
                 db.session.commit()
 
@@ -362,6 +380,7 @@ class BatchCheckService:
             except Exception as e:
                 logger.error(f"批量检测执行失败: {e}")
                 try:
+                    db.session.rollback()
                     batch_job = BatchJob.query.get(batch_job_id)
                     if batch_job:
                         batch_job.status = 'failed'
@@ -371,6 +390,49 @@ class BatchCheckService:
     
     def process_single_paper(self, batch_job: BatchJob, paper: PaperCheckResult,
                              modules: Optional[List[str]] = None) -> Dict[str, Any]:
+        if 'term_check' not in (paper.details_json or {}):
+            return self._process_format(batch_job, paper, modules)
+
+        check_format = modules != []
+        format_result = self._process_format(batch_job, paper, modules) if check_format else None
+        term_result = self._process_terms(paper.original_path)
+        paper.details_json = {**(paper.details_json or {}), 'term_check': term_result}
+        if not check_format:
+            paper.review_status = 'not_applicable'
+            paper.pass_rate = None
+        successes = int(bool(format_result and format_result['success'])) + int(term_result['status'] == 'completed')
+        expected = 2 if check_format else 1
+        paper.check_status = 'completed' if successes == expected else 'partial' if successes else 'failed'
+        if term_result['status'] == 'failed':
+            paper.error_message = '；'.join(filter(None, (paper.error_message, term_result['message'])))
+        paper.completed_at = datetime.now()
+        return {'success': successes == expected, 'pass_rate': paper.pass_rate, 'review_status': paper.review_status}
+
+    @staticmethod
+    def _process_terms(original_path):
+        try:
+            if not original_path or not original_path.lower().endswith('.docx') or not os.path.isfile(original_path):
+                raise ValueError('Batch term check requires the original DOCX.')
+            from services.term_detector import detect_terms_from_file
+            result = detect_terms_from_file(original_path)
+            data = result.get('data')
+            if not result.get('success') or not isinstance(data, dict) or type(data.get('total_terms')) is not int or data['total_terms'] < 0:
+                raise ValueError('The term detector did not return a complete summary.')
+            candidates = [term for term in (data.get('all_candidate_terms') or []) if isinstance(term, str)]
+            new_terms = [row['term'] for row in (data.get('new_terms') or []) if isinstance(row, dict) and isinstance(row.get('term'), str)]
+            pairs = [{'term1': row['term1'], 'term2': row['term2']} for row in (data.get('similar_pairs') or [])
+                     if isinstance(row, dict) and all(isinstance(row.get(key), str) for key in ('term1', 'term2'))]
+            runtime = data.get('runtime')
+            warnings = runtime.get('warnings') if isinstance(runtime, dict) else None
+            return {'status': 'completed', 'total_terms': data['total_terms'], 'new_count': len(new_terms), 'similar_count': len(pairs),
+                    'candidate_terms': candidates[:50], 'new_terms': new_terms[:50], 'similar_pairs': pairs[:20],
+                    'warnings': [item for item in warnings if isinstance(item, str)] if isinstance(warnings, list) else []}
+        except Exception:
+            logger.exception('Batch terminology check failed')
+            return {'status': 'failed', 'message': '术语检测未完成，请查看后端日志或重新检测该论文。'}
+
+    def _process_format(self, batch_job: BatchJob, paper: PaperCheckResult,
+                        modules: Optional[List[str]] = None) -> Dict[str, Any]:
         """
         处理单篇论文的检测
         
@@ -394,7 +456,7 @@ class BatchCheckService:
             os.makedirs(student_output_dir, exist_ok=True)
             
             # 设置输出路径
-            base_name = paper.original_filename[:-5]  # 去除.docx
+            base_name = self._sanitize_filename(paper.original_filename[:-5])
             annotated_filename = f"{base_name}_检测报告.docx"
             report_filename = f"{base_name}_检查报告.txt"
             details_filename = f"{base_name}_result.json"
@@ -423,7 +485,7 @@ class BatchCheckService:
                     if os.path.exists(src_report):
                         if src_report != report_path:
                             shutil.copy(src_report, report_path)
-                        os.remove(src_report)  # 删除原始文件
+                            os.remove(src_report)
 
                 # 复制批注文档到学生目录后删除原始文件
                 if data.get('annotated_saved') and data.get('annotated_filename'):
@@ -431,7 +493,7 @@ class BatchCheckService:
                     if os.path.exists(src_annotated):
                         if src_annotated != annotated_path:
                             shutil.copy(src_annotated, annotated_path)
-                        os.remove(src_annotated)  # 删除原始文件
+                            os.remove(src_annotated)
                 
                 # 保存详细结果JSON
                 if 'results' in data:
@@ -448,9 +510,11 @@ class BatchCheckService:
                 paper.check_status = 'completed'
                 paper.review_status = review_status
                 paper.pass_rate = pass_rate
-                paper.report_path = report_path
-                paper.annotated_path = annotated_path
-                paper.details_json = summary
+                paper.report_path = report_path if data.get('report_saved') and os.path.isfile(report_path) else None
+                paper.annotated_path = annotated_path if data.get('annotated_saved') and os.path.isfile(annotated_path) else None
+                paper.details_json = {'summary': summary, 'results': data.get('results', {}),
+                                      'template_snapshot': data.get('template_snapshot'),
+                                      'annotation_warning': data.get('annotation_warning')}
                 paper.completed_at = datetime.now()
                 
                 return {
@@ -483,12 +547,14 @@ class BatchCheckService:
                 f.write(f"完成时间: {batch_job.completed_at.strftime('%Y-%m-%d %H:%M:%S') if batch_job.completed_at else 'N/A'}\n")
                 f.write(f"源目录: {batch_job.directory_path}\n")
                 f.write(f"输出目录: {batch_job.output_path}\n")
-                f.write(f"自动通过阈值: {batch_job.pass_threshold}%\n\n")
+                f.write(f"格式通过阈值: {batch_job.pass_threshold}%\n\n" if any(p.review_status != 'not_applicable' for p in papers)
+                        else "仅术语检测，不适用格式阈值\n\n")
                 f.write(f"检测统计:\n")
                 f.write(f"  总论文数: {batch_job.total_papers}\n")
                 f.write(f"  已处理: {batch_job.processed}\n")
-                f.write(f"  通过: {batch_job.passed}\n")
-                f.write(f"  失败: {batch_job.failed}\n\n")
+                f.write(f"  检测执行成功: {batch_job.passed}\n")
+                f.write(f"  检测失败或部分未完成: {batch_job.failed}\n")
+                f.write(f"  审核通过: {sum(1 for p in papers if p.review_status == 'reviewed')}\n\n")
                 f.write(f"论文详情:\n")
                 f.write(f"{'-'*50}\n")
                 
@@ -496,13 +562,15 @@ class BatchCheckService:
                     status_text = {
                         'pending': '待处理',
                         'completed': '已完成',
+                        'partial': '部分未完成',
                         'failed': '失败'
                     }.get(paper.check_status, paper.check_status)
                     
                     review_text = {
                         'pending': '待审核',
                         'reviewed': '已通过',
-                        'needs_revision': '需修改'
+                        'needs_revision': '需修改',
+                        'not_applicable': '不适用'
                     }.get(paper.review_status, paper.review_status)
                     
                     f.write(f"\n学号: {paper.student_id}\n")
@@ -510,7 +578,13 @@ class BatchCheckService:
                     f.write(f"文件名: {paper.original_filename}\n")
                     f.write(f"检测状态: {status_text}\n")
                     f.write(f"审核状态: {review_text}\n")
-                    f.write(f"通过率: {paper.pass_rate:.1f}%\n" if paper.pass_rate else "通过率: N/A\n")
+                    f.write(f"通过率: {paper.pass_rate:.1f}%\n" if paper.pass_rate is not None else "通过率: N/A\n")
+                    term = (paper.details_json or {}).get('term_check')
+                    if term:
+                        if term['status'] == 'completed':
+                            f.write(f"术语检测: 候选 {term['total_terms']} 个，疑似新术语 {term['new_count']} 个，相似术语对 {term['similar_count']} 组\n")
+                        else:
+                            f.write("术语检测: 未完成\n")
                     if paper.error_message:
                         f.write(f"错误信息: {paper.error_message}\n")
             
@@ -534,7 +608,9 @@ class BatchCheckService:
                         'filename': p.original_filename,
                         'check_status': p.check_status,
                         'review_status': p.review_status,
-                        'pass_rate': p.pass_rate
+                        'pass_rate': p.pass_rate,
+                        **({'term_check': {key: terms[key] for key in ('status', 'total_terms', 'new_count', 'similar_count') if key in terms}}
+                           if (terms := (p.details_json or {}).get('term_check')) else {})
                     }
                     for p in papers
                 ]
@@ -661,6 +737,10 @@ class BatchCheckService:
     
     def _job_to_dict(self, job: BatchJob) -> Dict[str, Any]:
         """转换批次任务为字典"""
+        # The model stores created_at as naive UTC; started/completed use legacy local time.
+        created_at = job.created_at
+        if created_at is not None and created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
         return {
             'id': job.id,
             'directory_path': job.directory_path,
@@ -673,7 +753,7 @@ class BatchCheckService:
             'pass_threshold': job.pass_threshold,
             'started_at': job.started_at.isoformat() if job.started_at else None,
             'completed_at': job.completed_at.isoformat() if job.completed_at else None,
-            'created_at': job.created_at.isoformat() if job.created_at else None
+            'created_at': created_at.isoformat() if created_at else None
         }
     
     def _paper_to_dict(self, paper: PaperCheckResult) -> Dict[str, Any]:
@@ -686,6 +766,7 @@ class BatchCheckService:
             'original_path': paper.original_path,
             'annotated_path': paper.annotated_path,
             'report_path': paper.report_path,
+            'term_check': (paper.details_json or {}).get('term_check'),
             'check_status': paper.check_status,
             'review_status': paper.review_status,
             'pass_rate': paper.pass_rate,

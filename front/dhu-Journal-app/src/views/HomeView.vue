@@ -2,7 +2,7 @@
   <div class="home-view">
     <div class="welcome-section">
       <div class="section-title">
-        <h2>东华学报编辑与论文检测系统</h2>
+        <h2>论文规范性质量监控智能体</h2>
         <p>欢迎使用期刊编辑与论文格式检测管理平台</p>
       </div>
 

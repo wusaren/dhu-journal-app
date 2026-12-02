@@ -1,0 +1,58 @@
+[
+  {
+    "resource_id": "dhu-master-2025-lidenghui",
+    "sha256": "5de928531a60bd2c71b0617eccf5d8018db4a5b83033e6fe4616d10b4b117743",
+    "outcome_type": "algorithm",
+    "evidence_ids": ["K6bafc6c2c32e"],
+    "rationale": "摘要把主要成果表述为方法研究与实验分析，成果形式可先归为算法研究，不把评估场景当作独立应用交付。"
+  },
+  {
+    "resource_id": "dhu-master-2025-zhangyuhao",
+    "sha256": "da1b8b1d79e5f09c3dc06a9b96ec7a8029ba2ae1998b97a405892ab37d972ab9",
+    "outcome_type": "algorithm",
+    "evidence_ids": ["K8e0c9b6304d8"],
+    "rationale": "总结中的主要结果是任务调度与频率调整策略，并以延迟、服务质量和能效对照基线。边缘推理系统是验证场景，试标按策略贡献。"
+  },
+  {
+    "resource_id": "dhu-master-2025-zhenghanyao",
+    "sha256": "7483712a62b2305664d77e8dcd44c5f3cc31c9da994ba60fa97f348d98015559",
+    "outcome_type": "hybrid",
+    "evidence_ids": ["Ke1e853db5b5a", "Kb5c5a4232edf"],
+    "rationale": "研究贡献包含视频分割和多模态模型；另有将影像处理、模型服务与诊断输出整合起来的辅助诊断系统。试标按算法与应用结合，不意味着系统已在临床部署。"
+  },
+  {
+    "resource_id": "dhu-master-2025-shenzijian",
+    "sha256": "e235b3b2eb561fb67a2539de653c352ddedbf1f72be2608d6155775c500d2eee",
+    "outcome_type": "hybrid",
+    "evidence_ids": ["K6ad4904b7969", "Kccb226c66303"],
+    "rationale": "摘要既列出运维指标预测与异常发现模型，也说明了实现的智能运维系统及其预测、异常发现和报告模块。"
+  },
+  {
+    "resource_id": "dhu-master-2025-gaozhenyu",
+    "sha256": "6945deea8d7e7dba98acc57adb2ca23bab7f8a77ea060eb396e602608700b6e4",
+    "outcome_type": "hybrid",
+    "evidence_ids": ["Kbcd464f008a2", "K7e0eef944219"],
+    "rationale": "主要工作同时包括分类模型、可解释性研究和管理系统客户端实现。这里按论文交付形式试标，不把原型研究等同于临床有效性证明。"
+  },
+  {
+    "resource_id": "dhu-master-2025-zhouzhaoyi",
+    "sha256": "3dc265b0f3e26ab1ffcfc569b1008cd02c70cfad578a8df382824be89158ab8d",
+    "outcome_type": "algorithm",
+    "evidence_ids": ["Ke569d01062c4"],
+    "rationale": "摘要的两项核心成果是植物点云降采样方法和器官实例标注方法。植物场景用于检验两种方法，不能仅凭应用场景推断另有独立应用系统。"
+  },
+  {
+    "resource_id": "dhu-master-2025-huangjiacui",
+    "sha256": "2c8793b6df3f695cbe2a04253ef816e3b74a384efc260e8ff25e5ef0c7f03be8",
+    "outcome_type": "hybrid",
+    "evidence_ids": ["Ka1ef52d2fd40", "Kb9ea99bcfdc7"],
+    "rationale": "论文包含导航、抓取方法研究，也单独介绍自然语言交互导航系统并有真实环境实验。建议复核系统实现是否作为独立成果；若仅将其视为算法验证，可调整为算法研究为主。"
+  },
+  {
+    "resource_id": "dhu-master-2025-hanyichen",
+    "sha256": "96bc69edf381527a3bcf4ab609df66dedf20333d6d5959b31b5b79c91c667f7e",
+    "outcome_type": "algorithm",
+    "evidence_ids": ["Kcf2cdef4580e"],
+    "rationale": "摘要主要说明方案设计与实验验证。题目中的通信应用不等于交付独立可用系统；若正文有独立系统实现及测试，复核时可改为结合型。"
+  }
+]

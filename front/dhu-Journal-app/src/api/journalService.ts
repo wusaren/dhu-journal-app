@@ -169,6 +169,7 @@ class JournalService {
         }
 
         return await apiClient.post('/upload', formData, {
+            timeout: 0,
             headers: {
                 'Content-Type': 'multipart/form-data'
             }

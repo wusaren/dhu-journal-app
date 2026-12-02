@@ -1,0 +1,48 @@
+[
+  {
+    "id": "robot-grasp-and-throw",
+    "title": "机器人拿起物体并投到指定区域",
+    "conditions": [
+      {"text": "面向机器人抓取的任务场景", "kind": "object", "mode": "required", "terms": ["机器人抓取", "抓取任务"]},
+      {"text": "抓起物体后投向目标区域", "kind": "method", "mode": "required", "terms": ["投掷"]}
+    ],
+    "expected": {"paper": "dhu-master-2025-lianghaotian", "max_rank": 1, "paper_status": "direct", "reason": "linked_required", "checks": ["supported", "supported"]}
+  },
+  {
+    "id": "robot-throwing-missing-insertion-validation",
+    "title": "机器人拿起物体并投到指定区域",
+    "conditions": [
+      {"text": "面向机器人抓取的任务场景", "kind": "object", "mode": "required", "terms": ["机器人抓取", "抓取任务"]},
+      {"text": "抓起物体后投向目标区域", "kind": "method", "mode": "required", "terms": ["投掷"]},
+      {"text": "必须验证狭缝精密插接精度", "kind": "validation", "mode": "required", "terms": ["插接精度", "狭缝插接", "插接公差"]}
+    ],
+    "expected": {"paper": "dhu-master-2025-lianghaotian", "max_rank": 3, "paper_status": "borrow", "reason": "required_unverified", "checks": ["supported", "supported", "not_verified"]}
+  },
+  {
+    "id": "robot-grasp-excludes-throwing",
+    "title": "机器人抓取物体的实际任务研究",
+    "conditions": [
+      {"text": "研究机器人抓取物体", "kind": "object", "mode": "required", "terms": ["机器人抓取", "抓取任务"]},
+      {"text": "不参考采用投掷的研究", "kind": "method", "mode": "excluded", "terms": ["投掷"]}
+    ],
+    "expected": {"paper": "dhu-master-2025-lianghaotian", "paper_status": "no_match", "reason": "excluded_term", "checks": ["supported", "excluded_match"]}
+  },
+  {
+    "id": "few-shot-segmentation-self-support",
+    "title": "只给几张圈好对象的示例图，分割没见过的同类物体",
+    "conditions": [
+      {"text": "只有少量标注样本的语义分割", "kind": "object", "mode": "required", "terms": ["小样本语义分割"]},
+      {"text": "用查询图中的特征形成自支持原型", "kind": "method", "mode": "required", "terms": ["自支持原型"]}
+    ],
+    "expected": {"paper": "dhu-master-2025-wangyicong", "max_rank": 1, "paper_status": "direct", "reason": "linked_required", "checks": ["supported", "supported"]}
+  },
+  {
+    "id": "out-of-catalog-ceramic-inscriptions",
+    "title": "明清青花瓷款识的年代考辨",
+    "conditions": [
+      {"text": "青花瓷器上的款识文字", "kind": "object", "mode": "required", "terms": ["青花瓷款识", "瓷器款识"]},
+      {"text": "结合考古地层与器物铭文断代", "kind": "method", "mode": "required", "terms": ["考古地层", "器物铭文"]}
+    ],
+    "expected": {"overall_status": "no_match"}
+  }
+]

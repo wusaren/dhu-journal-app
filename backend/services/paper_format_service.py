@@ -9,6 +9,20 @@ from datetime import datetime
 from typing import Dict, Any, Optional, List
 from pathlib import Path
 import sys
+import hashlib
+import json
+from threading import RLock
+from functools import wraps
+
+_FORMAT_LOCK = RLock()
+
+
+def serialized_check(method):
+    @wraps(method)
+    def run(*args, **kwargs):
+        with _FORMAT_LOCK:
+            return method(*args, **kwargs)
+    return run
 
 from services.paper_format_detector import PaperFormatDetector
 from services.Chinese_paper_format_detector import ChinesePaperFormatDetector
@@ -1077,6 +1091,8 @@ class ChinesePaperFormatService:
         cn_checks = {}
         for k, v in serializable_checks.items():
             cn_key = CHECK_NAMES_CN.get(k, k)
+            if k.startswith(('chinese_', 'english_')):
+                cn_key = ('中文' if k.startswith('chinese_') else '英文') + cn_key
             cn_checks[cn_key] = v
         serializable_checks = cn_checks
 
@@ -1088,6 +1104,7 @@ class ChinesePaperFormatService:
             'details': serializable_details
         }
     
+    @serialized_check
     def check_all(self, docx_path: str, enable_figure_api: bool = False,
                   enable_classification_api: bool = False,
                   modules: Optional[List[str]] = None, 
@@ -1119,6 +1136,13 @@ class ChinesePaperFormatService:
                     status_code=404
                 )
             
+            templates = {}
+            base = Path(__file__).resolve().parent
+            for folder in ('Chinese_paper_detect_templates', 'Chinese_paper_detect_template', 'paper_detect_templates'):
+                for path in sorted((base / folder).glob('*.json')):
+                    templates[path.relative_to(base).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+            template_snapshot = {'kind': 'project_format_templates', 'schema_version': 1, 'files': templates,
+                                 'sha256': hashlib.sha256(json.dumps(templates, sort_keys=True).encode()).hexdigest()}
             # 执行检测
             all_reports = self.detector.detect_all(
                 docx_path,
@@ -1157,13 +1181,16 @@ class ChinesePaperFormatService:
         
         # 对所有的检测报告进行处理（计算通过率）
         result = self.process_report(all_reports)
+        result['data']['template_snapshot'] = template_snapshot
         logger.info('检测报告处理成功！')
 
         # 开始生成检测报告
         report_text = self.generate_comprehensive_report(all_reports)
+        report_text += '\n检测模板快照 SHA-256: ' + template_snapshot['sha256'] + '\n当前项目模板，不代表任意目标期刊的官方要求。\n'
         # 保存报告
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        report_filename = f"{timestamp}_format_report.txt"
+        from uuid import uuid4
+        report_filename = f"{timestamp}_{uuid4().hex[:12]}_format_report.txt"
         # 保存文件路径
         report_path = os.path.join(reports_dir, report_filename)
         try:
@@ -1250,11 +1277,28 @@ class ChinesePaperFormatService:
         
         # 3. 设置返回结果
         if annotated_path:
-            result['data']['annotated_saved'] = True
-            result['data']['annotated_filename'] = os.path.basename(annotated_path)
-            result['data']['annotated_download_url'] = f'/api/paper-format/download-annotated/{os.path.basename(annotated_path)}'
-            logger.info(f"批注文档已自动生成 (chinese engine + document_annotator): {annotated_path}")
+            from services.annotation_package import preserve_original_parts
+            try:
+                annotation_info = preserve_original_parts(docx_path, annotated_path)
+                result['data']['annotation_info'] = annotation_info
+                if not annotation_info['added_comment_count']:
+                    raise ValueError('No new review comments could be located reliably.')
+                result['data']['annotated_saved'] = True
+                result['data']['annotated_filename'] = os.path.basename(annotated_path)
+                result['data']['annotated_download_url'] = f'/api/paper-format/download-annotated/{os.path.basename(annotated_path)}'
+                logger.info(f"批注文档已自动生成 (chinese engine + document_annotator): {annotated_path}")
+            except Exception:
+                logger.exception('批注文档未通过安全检查，保留检测报告但不提供本次批注文档')
+                result['data']['annotated_saved'] = False
+                result['data']['annotation_warning'] = '检测已完成，但本次批注未能安全生成或可靠定位，请以检测报告为准。'
+                try:
+                    if os.path.abspath(annotated_path) != os.path.abspath(docx_path):
+                        os.remove(annotated_path)
+                except OSError:
+                    logger.warning('无法清理未通过检查的批注文档')
         else:
+            result['data']['annotated_saved'] = False
+            result['data']['annotation_warning'] = '检测已完成，但本次批注生成失败，请以检测报告为准。'
             logger.warning("批注文档生成失败")
 
         return result
@@ -1281,84 +1325,13 @@ class ChinesePaperFormatService:
         lines.append(f"生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         lines.append("")
         
-        # 统计总体情况
-        total_ok = 0
-        total_checks = 0
-
-        for module_name in DETECTION_ORDER:
-            if module_name not in all_reports:
-                continue
-            
-            report = all_reports[module_name]
-            
-            if report.get('error', False):
-                continue
-            
-            # 统计该模块的检测项
-            if isinstance(report, dict):
-                # Keywords和Title模块特殊处理（双语检测）
-                if module_name in ['Keywords', 'Title'] and 'chinese' in report and 'english' in report:
-                    # 统计中文关键词检测项
-                    chinese_report = report.get('chinese', {})
-                    if isinstance(chinese_report, dict):
-                        for key, value in chinese_report.items():
-                            if key != 'summary' and isinstance(value, dict) and 'ok' in value:
-                                total_checks += 1
-                                if value.get('ok', False):
-                                    total_ok += 1
-                    
-                    # 统计英文关键词检测项
-                    english_report = report.get('english', {})
-                    if isinstance(english_report, dict):
-                        for key, value in english_report.items():
-                            if key != 'summary' and isinstance(value, dict) and 'ok' in value:
-                                total_checks += 1
-                                if value.get('ok', False):
-                                    total_ok += 1
-                # TOC模块特殊处理
-                elif module_name == 'TOC':
-                    # 统计structure
-                    structure = report.get('structure', {})
-                    if isinstance(structure, dict) and 'ok' in structure:
-                        total_checks += 1
-                        if structure.get('ok', False):
-                            total_ok += 1
-                    
-                    # 统计format（是一个列表）
-                    format_reports = report.get('format', [])
-                    if isinstance(format_reports, list):
-                        for fr in format_reports:
-                            format_report = fr.get('report', {})
-                            if isinstance(format_report, dict) and 'ok' in format_report:
-                                total_checks += 1
-                                if format_report.get('ok', False):
-                                    total_ok += 1
-                
-                # Table模块特殊处理
-                elif module_name == 'Table':
-                    # 统计numbering
-                    numbering = report.get('numbering', {})
-                    if isinstance(numbering, dict) and 'ok' in numbering:
-                        total_checks += 1
-                        if numbering.get('ok', False):
-                            total_ok += 1
-                    
-                    # 统计每个表格的检测项
-                    tables = report.get('tables', [])
-                    for table_report in tables:
-                        for key in ['caption_format', 'table_style', 'table_alignment']:
-                            value = table_report.get(key, {})
-                            if isinstance(value, dict) and 'ok' in value:
-                                total_checks += 1
-                                if value.get('ok', False):
-                                    total_ok += 1
-                else:
-                    # 其他模块常规统计
-                    for key, value in report.items():
-                        if isinstance(value, dict) and 'ok' in value:
-                            total_checks += 1
-                            if value.get('ok', False):
-                                total_ok += 1
+        # Use the same normalized check items as the API and the review page.
+        processed = self.process_report(all_reports)
+        if not processed.get('success'):
+            raise ValueError('Cannot build a report without a valid normalized summary.')
+        summary = processed['data']['summary']
+        total_checks = summary['total_checks']
+        total_ok = summary['passed_checks']
         
         # 总体评估
         lines.append("【总体评估】")
@@ -1366,8 +1339,8 @@ class ChinesePaperFormatService:
         lines.append(f"通过项数: {total_ok}")
         lines.append(f"失败项数: {total_checks - total_ok}")
         if total_checks > 0:
-            pass_rate = (total_ok / total_checks) * 100
-            lines.append(f"通过率: {pass_rate:.1f}%")
+            lines.append(f"通过率: {summary['pass_rate']:.2f}%")
+        lines.append('统计口径: 与页面一致的标准化检查项；下方问题说明和逐对象明细不另计检查项。')
         lines.append("")
         
         # 各模块详细报告
@@ -1889,4 +1862,4 @@ class ChinesePaperFormatService:
             
         except Exception as e:
             return self._handle_exception(e, 'ReportGeneration')
-    
+

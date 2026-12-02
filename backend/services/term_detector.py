@@ -24,6 +24,7 @@ import numpy as np
 from typing import List, Dict, Tuple, Set, Any
 from collections import Counter, defaultdict
 from docx import Document
+from services.term_runtime_status import build_runtime_status
 import logging
 
 logger = logging.getLogger(__name__)
@@ -121,6 +122,8 @@ class TermDetector:
         
         # 术语向量缓存
         self._term_embeddings_cache = {}
+        self._similarity_method = 'not_run'
+        self._scibert_prediction_failed = False
     
     def extract_keywords_from_doc(self, doc: Document) -> List[str]:
         """
@@ -930,6 +933,7 @@ class TermDetector:
               'lexical_score': float, 'final_score': float, 'distance': int,
               'severity': str}, ...] 列表
         """
+        self._similarity_method = 'not_run'
         if not terms or len(terms) < 2:
             return []
         
@@ -1075,6 +1079,7 @@ class TermDetector:
             
             logger.info(f"编辑距离方法找到 {len(similar_pairs)} 对相似术语")
         
+        self._similarity_method = 'semantic_and_lexical' if use_semantic else 'edit_distance'
         return similar_pairs
     
     def load_scibert_model(self) -> bool:
@@ -1233,6 +1238,7 @@ class TermDetector:
             return list(zip(final_tokens, final_labels))
             
         except Exception as e:
+            self._scibert_prediction_failed = True
             logger.error(f"Error in SciBERT prediction: {e}", exc_info=True)
             return []
     
@@ -1335,6 +1341,8 @@ class TermDetector:
         """
         try:
             logger.info(f"开始智能术语检测: {docx_path}")
+            self._scibert_prediction_failed = False
+            self._similarity_method = 'not_run'
             
             # 加载文档
             doc = Document(docx_path)
@@ -1362,11 +1370,13 @@ class TermDetector:
             
             # 4. 使用SciBERT模型提取科学术语（使用预处理后的文本）
             scibert_terms = []
+            scibert_failed = False
             try:
                 scibert_terms = self.extract_scibert_terms(doc, preprocessed_text=preprocessed_text)
                 logger.info(f"✓ SciBERT检测到 {len(scibert_terms)} 个科学术语")
                 print("SciBERT术语：",scibert_terms)
             except Exception as e:
+                scibert_failed = True
                 logger.warning(f"SciBERT检测失败: {e}")
                 print("SciBERT检测失败，跳过此步骤")
 
@@ -1425,7 +1435,10 @@ class TermDetector:
                     'scibert_terms': scibert_terms,  # SciBERT检测的科学术语
                     'all_candidate_terms': sorted(list(candidate_terms)),
                     'new_terms': new_terms,
-                    'similar_pairs': similar_pairs_raw[:20]  # 只返回前20对，已经是正确格式
+                    'similar_pairs': similar_pairs_raw[:20],  # 只返回前20对，已经是正确格式
+                    'runtime': build_runtime_status(_spacy_available, self._model_loaded,
+                                                   self._similarity_method,
+                                                   scibert_failed or self._scibert_prediction_failed)
                 },
                 'message': '术语检测完成'
             }

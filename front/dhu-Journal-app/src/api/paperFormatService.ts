@@ -27,6 +27,10 @@ export interface ModuleCheckResult {
 
 // 全量检测结果接口
 export interface CheckAllResult {
+    format_profile?: 'master_thesis' | 'english_journal'
+    warnings?: string[]
+    incomplete?: boolean
+    annotation_warning?: string
     results: {
         [moduleName: string]: ModuleCheckResult
     }
@@ -57,8 +61,8 @@ export const paperFormatService = {
     /**
      * 获取所有格式审查文件列表
      */
-    async getFiles(): Promise<ApiResponse<any[]>> {
-        return await apiClient.get('/paper-format/files')
+    async getFiles(formatProfile: 'master_thesis' | 'english_journal' = 'master_thesis'): Promise<ApiResponse<any[]>> {
+        return await apiClient.get('/paper-format/files', { params: { format_profile: formatProfile } })
     },
 
     /**
@@ -104,7 +108,8 @@ export const paperFormatService = {
         modules?: string[],
         fileId?: number,
         skipChecks?: Record<string, string[]>,
-        enableClassificationApi: boolean = false
+        enableClassificationApi: boolean = false,
+        formatProfile: 'master_thesis' | 'english_journal' = 'master_thesis'
     ): Promise<ApiResponse<CheckAllResult>> {
         const data: any = {
             temp_file_path: tempFilePath,
@@ -124,7 +129,7 @@ export const paperFormatService = {
             data.skip_checks = skipChecks
         }
 
-        return await apiClient.post('/paper-format/check-all', data)
+        return await apiClient.post(formatProfile === 'english_journal' ? '/english-paper-format/check-all' : '/paper-format/check-all', data)
     },
 
     /**
@@ -213,7 +218,7 @@ export const paperFormatService = {
     /**
      * 获取已审核论文的综合报告
      */
-    async getComprehensiveReport(): Promise<ApiResponse<any>> {
-        return await apiClient.get('/paper-format/comprehensive-report')
+    async getComprehensiveReport(formatProfile: 'master_thesis' | 'english_journal' = 'master_thesis'): Promise<ApiResponse<any>> {
+        return await apiClient.get('/paper-format/comprehensive-report', { params: { format_profile: formatProfile } })
     }
 }

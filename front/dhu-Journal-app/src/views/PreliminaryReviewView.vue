@@ -1,6 +1,7 @@
 <template>
   <el-config-provider :locale="zhCn">
-    <div class="preliminary-review">
+    <div class="preliminary-review" :class="{ 'english-review': isEnglishJournal }">
+    <header v-if="isEnglishJournal" class="review-scope"><h2>英文期刊规范性检测</h2><el-tag size="small" effect="plain">项目英文期刊模板</el-tag></header>
 
     <!-- 待审核论文筛选区域 -->
     <el-card class="filter-card">
@@ -51,15 +52,18 @@
         <el-table-column type="selection" width="55" />
         <el-table-column prop="title" label="论文标题" width="300" />
         <el-table-column prop="submitDate" label="提交日期" width="120" />
-        <el-table-column label="操作" width="500">
+        <el-table-column label="操作" width="630">
           <template #default="scope">
+            <el-button size="small" :disabled="agentFiles.busy" @click="useInAgent(scope.row)">
+              <el-icon><ChatDotRound /></el-icon>在助手中使用
+            </el-button>
             <el-button class="view-btn" size="small" @click="openOriginalDoc(scope.row)">
               原文档
             </el-button>
             <el-button class="audit-btn" size="small" @click="handleReview(scope.row)">
               审核
             </el-button>
-            <el-button class="term-detect-btn" size="small" @click="handleTermDetect(scope.row)">
+            <el-button v-if="!isEnglishJournal" class="term-detect-btn" size="small" @click="handleTermDetect(scope.row)">
               术语检测
             </el-button>
             <el-button
@@ -71,14 +75,14 @@
               检测报告
             </el-button>
             <el-button
-              v-if="scope.row.formatCheckResult?.success"
+              v-if="scope.row.formatCheckResult?.data?.annotated_saved"
               class="annotated-btn"
               size="small"
               @click="openAnnotatedDoc(scope.row)"
             >
               标记文档
             </el-button>
-            <el-button class="delete-btn" size="small" @click="handleDelete(scope.row)">
+            <el-button class="delete-btn" size="small" :disabled="agentFiles.busy" @click="handleDelete(scope.row)">
               删除
             </el-button>
           </template>
@@ -170,8 +174,11 @@
           </template>
         </el-table-column>
         <el-table-column prop="reviewedAt" label="审核日期" width="120" />
-        <el-table-column label="操作" width="400">
+        <el-table-column label="操作" width="530">
           <template #default="scope">
+            <el-button size="small" :disabled="agentFiles.busy" @click="useInAgent(scope.row)">
+              <el-icon><ChatDotRound /></el-icon>在助手中使用
+            </el-button>
             <el-button class="view-btn" size="small" @click="openOriginalDoc(scope.row)">原文档</el-button>
             <el-button
               v-if="scope.row.formatCheckResult?.success"
@@ -180,13 +187,13 @@
               @click="openReportDoc(scope.row)"
             >检测报告</el-button>
             <el-button
-              v-if="scope.row.formatCheckResult?.success"
+              v-if="scope.row.formatCheckResult?.data?.annotated_saved"
               class="annotated-btn"
               size="small"
               @click="openAnnotatedDoc(scope.row)"
             >标记文档</el-button>
             <el-button size="small" @click="handleViewComment(scope.row)">审核意见</el-button>
-            <el-button class="delete-btn" size="small" @click="handleDelete(scope.row)">删除</el-button>
+            <el-button class="delete-btn" size="small" :disabled="agentFiles.busy" @click="handleDelete(scope.row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -205,7 +212,7 @@
         />
       </div>
     </el-card>
-    <el-dialog v-model="showAddDialog" title="添加论文" width="500px">
+    <el-dialog v-model="showAddDialog" title="添加论文" width="min(500px, calc(100vw - 32px))">
       <el-form :model="newPaper" label-width="80px">
         <el-form-item label="论文标题">
           <el-input v-model="newPaper.title" placeholder="请输入论文标题" />
@@ -224,14 +231,14 @@
              ref="uploadRef"
              :auto-upload="false"
              :limit="1"
-             accept=".doc,.docx"
+             accept=".docx"
              :on-change="handleFileChange"
              :on-exceed="handleFileExceed"
              :file-list="fileList"
            >
              <el-button class="upload-btn" type="primary">选择文件</el-button>
              <template #tip>
-               <div class="el-upload__tip">只能上传Word文档，且不超过10MB（再次选择会覆盖）</div>
+               <div class="el-upload__tip">.docx · 最大 10MB</div>
              </template>
            </el-upload>
         </el-form-item>
@@ -243,7 +250,7 @@
     </el-dialog>
 
     <!-- 审核对话框 -->
-    <el-dialog v-model="showReviewDialog" title="论文审核" width="900px">
+    <el-dialog v-model="showReviewDialog" title="论文审核" width="min(900px, calc(100vw - 32px))">
       <div class="review-content">
         <p class="paper-title-display"><strong>论文标题：</strong>{{ currentPaper?.title }}</p>
 
@@ -279,6 +286,7 @@
 
           <!-- 检测结果 -->
           <div v-if="formatCheckResult && !isFormatChecking" class="format-result">
+            <el-alert v-for="warning in formatCheckResult.data?.warnings || []" :key="warning" :title="warning" type="warning" :closable="false" class="format-warning" />
             <div class="result-summary">
               <el-descriptions :column="2" border size="small">
                 <el-descriptions-item label="总检测项">
@@ -692,7 +700,7 @@
     </el-dialog>
 
     <!-- 检测模块选择对话框 -->
-    <el-dialog v-model="showModuleSelectorDialog" title="选择检测模块" width="600px">
+    <el-dialog v-model="showModuleSelectorDialog" title="选择检测模块" width="min(600px, calc(100vw - 32px))">
       <div class="module-selector-content">
         <el-alert
           title="请选择需要检测的内容模块"
@@ -739,7 +747,7 @@
         </el-checkbox-group>
 
         <!-- 图片内容检测选项 -->
-        <div v-if="selectedModules.includes('Figure')" class="figure-api-option">
+        <div v-if="selectedModules.includes('Figure') && !isEnglishJournal" class="figure-api-option">
           <el-alert
             title="图片检测选项（使用大模型）"
             type="warning"
@@ -872,13 +880,26 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Warning, WarningFilled } from '@element-plus/icons-vue'
+import { ChatDotRound, Warning, WarningFilled } from '@element-plus/icons-vue'
 import { paperFormatService } from '@/api/paperFormatService'
 import type { ApiResponse, CheckAllResult } from '@/api/paperFormatService'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
+import { useAgentFileStore } from '@/stores/agentFileStore'
 
+const agentFiles = useAgentFileStore()
+const props = withDefaults(defineProps<{ formatProfile?: 'master_thesis' | 'english_journal' }>(), { formatProfile: 'master_thesis' })
+const isEnglishJournal = computed(() => props.formatProfile === 'english_journal')
+
+const useInAgent = async (paper: Paper) => {
+  try {
+    await agentFiles.select(paper.fileId || paper.id)
+    ElMessage.success('已选为当前论文，请在右侧助手中输入处理要求')
+  } catch (error: any) {
+    ElMessage.error(error?.message || '无法选择论文')
+  }
+}
 
 interface Paper {
   id: number
@@ -998,7 +1019,7 @@ const batchReviewStatus = ref('')
 const batchReviewComment = ref('')
 
 // 可用的检测模块列表
-const availableModules = [
+const allModules = [
   { value: 'Title', label: '标题格式检测', description: '检测标题、作者、单位格式' },
   { value: 'Abstract', label: '摘要格式检测', description: '检测摘要结构和格式' },
   { value: 'English_Abstract', label: '英文摘要格式检测', description: '检测英文摘要结构和格式' },
@@ -1011,6 +1032,8 @@ const availableModules = [
   { value: 'References', label: '参考文献格式检测', description: '检测参考文献结构和格式' },
   { value: 'Chinese_section', label: '中文部分检测', description: '检测中文标题、作者、单位、摘要和关键词格式' }
 ]
+const availableModules = computed(() => isEnglishJournal.value
+  ? allModules.filter(module => !['TOC', 'English_Abstract', 'References'].includes(module.value)) : allModules)
 
 // 不支持跳过项功能的模块列表
 const modulesWithoutSkipChecks = ['Chinese_section']
@@ -1028,7 +1051,7 @@ const availableSkipChecks = [
 // 计算是否为半选状态
 const isIndeterminate = computed(() => {
   const selected = selectedModules.value.length
-  const total = availableModules.length
+  const total = availableModules.value.length
   return selected > 0 && selected < total
 })
 
@@ -1112,8 +1135,15 @@ const getReviewStatusType = (status: string) => {
 
 // 文件选择处理
 const handleFileChange = (file: any, fileListParam: any[]) => {
+  if (!file.name.toLowerCase().endsWith('.docx') || (file.size || 0) > 10 * 1024 * 1024) {
+    uploadRef.value?.clearFiles()
+    fileList.value = []
+    newPaper.value.file = null
+    ElMessage.warning('请选择不超过 10MB 的 .docx 论文')
+    return
+  }
   newPaper.value.file = file.raw
-  newPaper.value.title = file.name.split('.')[0]
+  if (!newPaper.value.title.trim()) newPaper.value.title = file.name.replace(/\.docx$/i, '')
   fileList.value = fileListParam
 }
 
@@ -1123,17 +1153,14 @@ const handleFileExceed = (files: any[]) => {
     uploadRef.value.clearFiles()
     const file = files[0]
     uploadRef.value.handleStart(file)
-    newPaper.value.file = file
-    newPaper.value.title = file.name.split('.')[0]
-    fileList.value = [file]
-    ElMessage.info('已替换为新文件')
+    if (newPaper.value.file) ElMessage.info('已替换为新文件')
   }
 }
 
 // 从数据库加载论文列表
 const loadPaperList = async () => {
   try {
-    const response = await paperFormatService.getFiles()
+    const response = await paperFormatService.getFiles(props.formatProfile)
 
     if (response.success && response.data) {
       const pending: Paper[] = []
@@ -1202,48 +1229,18 @@ const handleAddPaper = async () => {
   }
 
   try {
-    const duplicateResponse = await paperFormatService.checkDuplicate(newPaper.value.title)
-
-    if (duplicateResponse.success && duplicateResponse.data.exists) {
-      try {
-        await ElMessageBox.confirm(
-          `已存在标题为"${newPaper.value.title}"的论文（提交日期：${duplicateResponse.data.submit_date}），是否覆盖？`,
-          '标题重复',
-          {
-            confirmButtonText: '覆盖',
-            cancelButtonText: '取消',
-            type: 'warning',
-          }
-        )
-
-        const deleteResponse = await paperFormatService.deleteFile(duplicateResponse.data.file_id)
-        if (!deleteResponse.success) {
-          ElMessage.error('删除旧记录失败：' + deleteResponse.message)
-          return
-        }
-      } catch {
-        ElMessage.info('已取消添加')
-        return
-      }
-    }
-  } catch (error) {
-    console.error('检查标题重复错误:', error)
-    ElMessage.error('检查标题失败：' + (error as Error).message)
-    return
-  }
-
-  try {
     const formData = new FormData()
     formData.append('file', newPaper.value.file)
     formData.append('title', newPaper.value.title)
     formData.append('submit_date', newPaper.value.submitDate)
+    formData.append('format_profile', props.formatProfile)
 
     const response = await paperFormatService.saveTempFile(formData)
 
     if (response.success) {
       ElMessage.success('论文添加成功')
 
-      await loadPaperList()
+      agentFiles.filesChanged()
 
       newPaper.value = { title: '', submitDate: new Date().toISOString().split('T')[0], file: null }
       fileList.value = []
@@ -1446,7 +1443,7 @@ const submitEditComment = async () => {
 const openComprehensiveReport = async () => {
   showComprehensiveReport.value = true
   try {
-    const response = await paperFormatService.getComprehensiveReport()
+    const response = await paperFormatService.getComprehensiveReport(props.formatProfile)
     if (response.success && response.data) {
       comprehensiveReport.value = response.data
     } else {
@@ -1482,14 +1479,14 @@ const showModuleSelector = () => {
 
 const handleSelectAll = (value: boolean) => {
   if (value) {
-    selectedModules.value = availableModules.map(m => m.value)
+    selectedModules.value = availableModules.value.map(m => m.value)
   } else {
     selectedModules.value = []
   }
 }
 
 const handleModuleChange = (value: string[]) => {
-  selectAllModules.value = value.length === availableModules.length
+  selectAllModules.value = value.length === availableModules.value.length
 
   if (!value.includes('Figure')) {
     enableFigureApi.value = false
@@ -1563,7 +1560,8 @@ const startFormatCheck = async () => {
       selectedModules.value,
       currentPaper.value.fileId,
       skipChecks.value,
-      enableClassificationApi.value
+      enableClassificationApi.value,
+      props.formatProfile
     )
 
     clearInterval(progressInterval)
@@ -1572,7 +1570,8 @@ const startFormatCheck = async () => {
     formatCheckResult.value = result
 
     if (result.success) {
-      ElMessage.success('格式检测完成，报告已自动保存')
+      if (result.data?.incomplete) ElMessage.warning(result.message || '部分检查未完成，请查看检测警告')
+      else ElMessage.success('格式检测完成，报告已自动保存')
 
       if (result.data?.report_saved) {
         reportText.value = result.data.report_text
@@ -1866,7 +1865,7 @@ const handleDelete = async (paper: Paper) => {
     if (response.success) {
       ElMessage.success('论文已成功删除')
 
-      await loadPaperList()
+      agentFiles.filesChanged()
     } else {
       ElMessage.error('删除失败：' + response.message)
     }
@@ -2001,6 +2000,8 @@ const resetFilter = () => {
 }
 
 // 组件挂载时加载数据
+watch(() => agentFiles.listRevision, () => { void loadPaperList() })
+
 onMounted(() => {
   loadPaperList()
 })
@@ -2008,6 +2009,14 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.review-scope { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 16px 20px; }
+.review-scope h2 { margin: 0; font-size: 18px; }
+.format-warning { margin-bottom: 10px; }
+.english-review .filter-card :deep(.el-row) { display: flex; flex-wrap: wrap; gap: 12px 20px; margin: 0 !important; }
+.english-review .filter-card :deep(.el-col) { flex: 1 1 260px; max-width: none; padding: 0 !important; }
+.english-review .filter-card :deep(.el-col:last-child) { flex: 0 0 auto; }
+.english-review .filter-card :deep(.el-form-item) { margin-bottom: 0; }
+.english-review .filter-card :deep(.el-date-editor) { width: 100%; min-width: 0; }
 .preliminary-review {
   padding: 20px;
 }

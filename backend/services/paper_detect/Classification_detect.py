@@ -10,7 +10,7 @@ except ImportError:
 
 # 初始化API客户端
 client = None
-if CLASSIFICATION_API_ENABLED:
+if CLASSIFICATION_API_ENABLED and CLASSIFICATION_API_KEY and CLASSIFICATION_BASE_URL:
     client = OpenAI(
         api_key=CLASSIFICATION_API_KEY,
         base_url=CLASSIFICATION_BASE_URL,

@@ -1,0 +1,14 @@
+[
+  {"id":"application-direct","mode":"direct","outcome_type":"application","title":"面向帕金森病的辅助诊断和量化评估平台","direction":"搭建评估原型，验证不同用户的使用流程","expected":"dhu-master-2025-gaozhenyu","anchors":["帕金森病","辅助诊断","评估平台"]},
+  {"id":"application-lesion","mode":"paraphrase","outcome_type":"application","title":"改善胃镜发现的黏膜下肿物判别","direction":"把检查图像和临床资料结合，做供医生使用的辅助判断工具","expected":"dhu-master-2025-zhenghanyao","anchors":["黏膜下肿瘤","粘膜下肿瘤","辅助诊断","多模态数据"]},
+  {"id":"application-alerts","mode":"paraphrase","outcome_type":"application","title":"给线上服务器建立异常告警服务","direction":"提前估计监控读数的变化，在界面上列出可能出问题的时段","expected":"dhu-master-2025-shenzijian","anchors":["运维指标","异常检测","异常发现","时间序列"]},
+  {"id":"algorithm-direct","mode":"direct","outcome_type":"algorithm","title":"小样本语义分割中的类别原型改进","direction":"比较类别原型与查询图像特征，做基线比较和消融实验","expected":"dhu-master-2025-wangyicong","anchors":["语义分割","支持原型","潜在对象"]},
+  {"id":"algorithm-plants","mode":"paraphrase","outcome_type":"algorithm","title":"减少植株三维扫描数据的点数","direction":"保留茎叶形状，同时把不同植株器官分开做实例标注","expected":"dhu-master-2025-zhouzhaoyi","anchors":["点云","降采样","器官实例"]},
+  {"id":"algorithm-energy","mode":"paraphrase","outcome_type":"algorithm","title":"在边端更省电地运行神经网络","direction":"让多项推理任务少等候，按负载动态调节处理器频率和电压","expected":"dhu-master-2025-zhangyuhao","anchors":["边缘计算","推理任务","动态电压频率缩放"]},
+  {"id":"hybrid-direct","mode":"direct","outcome_type":"hybrid","title":"视觉语言动作模型用于机械臂抓取和投掷","direction":"既要训练动作策略，也要对实机抓取和投掷做实验","expected":"dhu-master-2025-lianghaotian","anchors":["视觉语言动作","抓取","投掷"]},
+  {"id":"hybrid-navigation","mode":"paraphrase","outcome_type":"hybrid","title":"让移动机器人根据描述找到目标并拿取","direction":"在室内自主移动，到达目标后执行末端操作，兼顾模型设计和实机验证","expected":"dhu-master-2025-huangjiacui","anchors":["具身导航","导航与抓取","端到端"]},
+  {"id":"hybrid-stent","mode":"paraphrase","outcome_type":"hybrid","title":"用计算仿真优化可吸收输尿管支架","direction":"既建模预测管体变形，也要给出实际支架的结构方案及验证","expected":"dhu-master-2025-liudongchen","anchors":["输尿管支架","可降解","优化仿真"]},
+  {"id":"control-literature","mode":"control","outcome_type":"algorithm","title":"晚清海派小说中的方言叙事","direction":"用文本细读比较人物对话和地方表达"},
+  {"id":"control-history","mode":"control","outcome_type":"application","title":"明清地方志中的盐政与粮运","direction":"比较沿海府县的盐课制度和河运史料"},
+  {"id":"control-format","mode":"control","outcome_type":"unspecified","title":"","direction":"","requirements":"想确认参考文献和目录格式"}
+]

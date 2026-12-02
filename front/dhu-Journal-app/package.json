@@ -6,16 +6,24 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "type-check:workspace": "vue-tsc --noEmit -p scripts/tsconfig.paper-history.json",
+    "type-check:all": "vue-tsc --noEmit -p tsconfig.app.json",
+    "test:recovery": "node scripts/test_check_recovery.cjs",
+    "test:workflow": "node scripts/test_degree_workflow_ui.cjs",
+    "test:supervision": "node scripts/test_supervision_overview.cjs",
+    "test:writing-evidence": "node scripts/test_writing_evidence_ui.cjs"
   },
   "dependencies": {
     "axios": "^1.8.4",
     "element-plus": "^2.11.2",
+    "markdown-it": "^15.0.3",
     "pinia": "^3.0.3",
     "vue": "^3.5.21",
     "vue-router": "^4.5.1"
   },
   "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
     "@vitejs/plugin-vue": "^6.0.1",
     "@vue/tsconfig": "^0.8.1",
     "typescript": "~5.8.3",

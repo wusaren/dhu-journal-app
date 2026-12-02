@@ -1,0 +1,212 @@
+// Local UI acceptance only. Source text/FTS5/Core SDK are real; the LLM is scripted.
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const crypto = require('node:crypto')
+const { chromium } = require('playwright')
+
+const output = path.resolve(process.env.KNOWLEDGE_SEARCH_OUTPUT || path.resolve(__dirname, '../../../backend/temp/knowledge_search_browser_20261025'))
+const termSamples = process.env.KNOWLEDGE_DEMO_TERMS_DIR && path.resolve(process.env.KNOWLEDGE_DEMO_TERMS_DIR)
+const evidence = { mode: 'real_local_sources_fulltext_core_sdk_scripted_llm_no_external_api', cases: [], page_errors: [] }
+
+async function main() {
+  await fs.mkdir(path.join(output, 'screenshots'), { recursive: true })
+  const browser = await chromium.launch({ channel: 'msedge', headless: true })
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true })
+  const page = await context.newPage()
+  page.on('pageerror', error => evidence.page_errors.push(error.message))
+  page.setDefaultTimeout(30000)
+  const record = name => { evidence.cases.push({ name, passed: true }); console.log('PASS ' + name) }
+  const screenshot = async name => {
+    assert.equal(await page.title(), '论文规范性质量监控智能体')
+    assert.equal(await page.getByText('东华学报编辑与论文检测系统', { exact: true }).count(), 0)
+    const drawerHeader = page.locator('.el-drawer:visible .el-drawer__header')
+    if (await drawerHeader.count()) await drawerHeader.click({ position: { x: 20, y: 20 } })
+    else await page.locator('.knowledge-header h2').click()
+    await page.mouse.move(5, 65)
+    await page.waitForTimeout(250)
+    return page.screenshot({ path: path.join(output, 'screenshots', name + '.png'), fullPage: true, animations: 'disabled' })
+  }
+  try {
+    await page.goto('http://127.0.0.1:5175/login', { waitUntil: 'networkidle' })
+    await page.getByPlaceholder('请输入用户名').fill('acceptance_secretary')
+    await page.getByPlaceholder('请输入密码').fill('acceptance-only-password')
+    await page.locator('.login-card').getByRole('button', { name: '登录', exact: true }).click()
+    await page.waitForURL(url => !url.pathname.endsWith('/login'))
+    await page.goto('http://127.0.0.1:5175/knowledge', { waitUntil: 'networkidle' })
+    const panel = page.locator('.agent-panel')
+    const freshWait = page.waitForResponse(response => response.url().endsWith('/api/agent/conversations') && response.request().method() === 'POST')
+    await panel.getByRole('button', { name: '新建对话', exact: true }).click()
+    await freshWait
+    await panel.locator('.message-row').waitFor({ state: 'hidden' })
+    await panel.getByRole('button', { name: '关闭助手', exact: true }).click()
+    const catalog = page.locator('.knowledge-view')
+    await catalog.getByText('全文索引：2 份', { exact: true }).waitFor()
+    assert.equal(await catalog.getByRole('tab', { name: /模板与参考论文/ }).getAttribute('aria-selected'), 'true')
+    assert.ok(!/优先关系待确认|版本待确认|检测关联：未启用/.test(await catalog.innerText()))
+    let samples
+    if (termSamples) {
+      samples = JSON.parse(await fs.readFile(path.join(termSamples, 'manifest.json'), 'utf8'))
+      assert.equal(samples.mode, 'artificial_demonstration_only')
+      evidence.artificial_terms = []
+      await catalog.getByRole('tab', { name: /专业术语库/ }).click()
+      await catalog.getByText('暂无专业术语资料', { exact: true }).waitFor()
+      for (const item of samples.entries) {
+        const file = path.resolve(termSamples, item.filename)
+        assert.ok(file.startsWith(termSamples + path.sep) && path.extname(file) === '.csv')
+        await catalog.locator('.knowledge-header').getByRole('button', { name: '添加资料', exact: true }).click()
+        const upload = page.getByRole('dialog', { name: '添加知识资料', exact: true })
+        await upload.locator('input[type="file"]').setInputFiles(file)
+        await upload.getByRole('textbox', { name: '资料名称', exact: true }).fill(item.title)
+        await upload.getByRole('textbox', { name: '资料来源', exact: true }).fill(samples.source)
+        await upload.getByRole('textbox', { name: '资料版本', exact: true }).fill(samples.version)
+        await upload.locator('textarea').fill('共 ' + item.expected_terms + ' 条人工演示释义，非正式标准；未接入 Agent 检索或术语检测器。')
+        assert.equal(await upload.getByRole('checkbox').isChecked(), false)
+        const wait = page.waitForResponse(response => response.url().endsWith('/api/knowledge/resources') && response.request().method() === 'POST')
+        await upload.getByRole('button', { name: '添加资料', exact: true }).click()
+        const response = await wait
+        assert.equal(response.status(), 201)
+        const resource = (await response.json()).data
+        assert.equal(resource.shared, false)
+        await upload.waitFor({ state: 'hidden' })
+        await catalog.getByRole('button', { name: item.title, exact: true }).waitFor()
+        const preview = (await (await context.request.get('http://127.0.0.1:5060/api/knowledge/resources/' + resource.id)).json()).data
+        assert.equal(preview.kind, 'table')
+        assert.equal(preview.rows.length - 1, item.expected_terms)
+        assert.equal(preview.rows[1][0], item.first_term)
+        evidence.artificial_terms.push({ id: resource.id, title: resource.title, terms: item.expected_terms,
+          sha256: resource.sha256, shared: false, indexed: false, detector_linked: false })
+      }
+      const list = (await (await context.request.get('http://127.0.0.1:5060/api/knowledge/resources?category=terms')).json()).data
+      assert.equal(list.counts.terms, samples.entries.length)
+      assert.equal(list.indexed_resources, 2)
+      assert.equal(list.detector_linked, false)
+      record('three_private_demo_glossaries_contain_15_terms_without_index_or_detector_changes')
+      await catalog.getByRole('tab', { name: /模板与参考论文/ }).click()
+    }
+    await catalog.getByRole('button', { name: '东华大学研究生论文格式模板', exact: true }).waitFor()
+    await catalog.locator('.el-loading-mask').waitFor({ state: 'hidden' })
+    await screenshot('00_knowledge_overview')
+    record('two_real_school_sources_are_indexed_and_visible')
+
+    const search = async query => {
+      await catalog.getByRole('textbox', { name: '规范条款关键词', exact: true }).fill(query)
+      const responseWait = page.waitForResponse(response => response.url().includes('/api/knowledge/search?'))
+      await catalog.getByRole('button', { name: '检索条款', exact: true }).click()
+      const response = await responseWait
+      assert.equal(response.status(), 200)
+      return (await response.json()).data
+    }
+    const doctorate = await search('博士 论文 字数')
+    assert.equal(doctorate.version_precedence, 'unconfirmed')
+    assert.ok(doctorate.matches.some(hit => hit.excerpt.includes('不少于6万')))
+    assert.ok(doctorate.matches.some(hit => hit.excerpt.includes('8～10万')))
+    await catalog.locator('.clause-results').getByText(/不少于6万/).waitFor()
+    await screenshot('01_version_difference')
+    record('different_word_count_statements_keep_both_sources')
+
+    const margins = await search('页边距')
+    assert.ok(margins.matches[0].excerpt.includes('上3.5厘米'))
+    await catalog.locator('.clause-results').getByRole('button', { name: '查看条款', exact: true }).first().click()
+    const drawer = page.getByRole('dialog', { name: '规范条款', exact: true })
+    await drawer.locator('pre').getByText(/上3.5厘米/).waitFor()
+    await drawer.locator('.el-loading-mask').waitFor({ state: 'hidden' })
+    assert.ok(!/优先关系待确认|检测规则未关联/.test(await drawer.innerText()))
+    await screenshot('02_exact_clause_and_source')
+    const downloadWait = page.waitForEvent('download')
+    await drawer.getByRole('button', { name: '下载原件', exact: true }).click()
+    const download = await downloadWait
+    const file = path.join(output, 'downloaded-template.doc')
+    await download.saveAs(file)
+    assert.equal(crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex'), margins.matches[0].sha256)
+    await drawer.locator('.el-drawer__close-btn').click()
+    record('smarttag_numbers_clause_preview_and_original_download_are_correct')
+
+    assert.equal((await search('食堂营业时间')).status, 'no_match')
+    await catalog.getByText('未检索到相关条款，不能据此判断合规性', { exact: true }).waitFor()
+    record('missing_evidence_is_not_fabricated')
+
+    await page.getByRole('button', { name: '打开论文助手', exact: true }).click()
+    await page.waitForFunction(() => document.querySelector('.agent-panel textarea') && !document.querySelector('.agent-panel textarea').disabled)
+    await panel.locator('textarea').fill('中文摘要 字数 关键词')
+    const chatWait = page.waitForResponse(response => response.url().endsWith('/api/agent/chat') && response.request().method() === 'POST')
+    await panel.locator('textarea').press('Enter')
+    const response = await chatWait
+    assert.equal(response.status(), 200)
+    const chat = await response.json()
+    assert.equal(chat.success, true, chat.answer)
+    assert.equal(chat.routed_by, 'jiuwen_react_agent')
+    assert.ok(chat.execution_trace.some(item => item.action === 'search_paper_knowledge'))
+    assert.ok(!chat.tool_result.format_check && !chat.tool_result.term_check)
+    const sources = chat.tool_result.evidence_sources
+    assert.ok(sources.length >= 1 && sources.every(source => source.kind === 'school_knowledge'))
+    assert.ok(chat.answer.includes('[' + sources[0].citation_id + ']'))
+    await panel.locator('.thinking').waitFor({ state: 'hidden' })
+    await panel.locator('.evidence-sources summary').last().click()
+    await panel.getByRole('button', { name: '查看引用条款', exact: true }).first().waitFor()
+    await panel.locator('.message-list').evaluate(element => { element.scrollTop = element.scrollHeight })
+    await screenshot('03_agent_cited_knowledge')
+    await panel.getByRole('button', { name: '查看引用条款', exact: true }).first().click()
+    await drawer.locator('pre').waitFor()
+    await drawer.locator('.el-drawer__close-btn').click()
+    record('real_core_agent_tool_loop_displays_actual_citations_without_a_paper_upload')
+
+    await page.reload({ waitUntil: 'networkidle' })
+    await panel.locator('.evidence-sources summary').last().waitFor()
+    await panel.locator('.evidence-sources summary').last().click()
+    await panel.getByRole('button', { name: '查看引用条款', exact: true }).first().click()
+    await drawer.locator('pre').waitFor()
+    await drawer.locator('.el-drawer__close-btn').click()
+    record('citations_survive_conversation_reload')
+    await panel.getByRole('button', { name: '关闭助手', exact: true }).click()
+    await catalog.getByRole('tab', { name: /论文专业规范/ }).click()
+    await catalog.getByRole('button', { name: '东华大学关于研究生学位论文格式的统一要求（修订）', exact: true }).waitFor()
+    await catalog.locator('.el-loading-mask').waitFor({ state: 'hidden' })
+    await screenshot('04_writing_standards_catalog')
+    await catalog.getByRole('tab', { name: /专业术语库/ }).click()
+    if (samples) {
+      for (const item of samples.entries) await catalog.getByRole('button', { name: item.title, exact: true }).waitFor()
+      await catalog.locator('.el-loading-mask').waitFor({ state: 'hidden' })
+      await screenshot('05_terminology_demo_samples')
+      await catalog.getByRole('button', { name: samples.entries[0].title, exact: true }).click()
+      const preview = page.getByRole('dialog', { name: samples.entries[0].title, exact: true })
+      await preview.getByRole('cell', { name: samples.entries[0].first_term, exact: true }).waitFor()
+      await preview.locator('.el-loading-mask').waitFor({ state: 'hidden' })
+      await screenshot('06_terminology_demo_preview')
+      await preview.locator('.el-drawer__close-btn').click()
+      record('demo_glossary_list_and_five_row_preview_are_visible')
+    } else {
+      await catalog.getByText('暂无专业术语资料', { exact: true }).waitFor()
+      await screenshot('05_terminology_awaiting_sources')
+    }
+    await catalog.getByRole('tab', { name: /模板与参考论文/ }).click()
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 860 })
+      await search('页边距')
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+      await screenshot('knowledge_' + width)
+      await catalog.locator('.clause-results').getByRole('button', { name: '查看条款', exact: true }).first().click()
+      await drawer.locator('pre').waitFor()
+      await drawer.locator('.el-loading-mask').waitFor({ state: 'hidden' })
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+      await screenshot('clause_' + width)
+      await drawer.locator('.el-drawer__close-btn').click()
+      record('responsive_search_and_citation_' + width)
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 })
+    await page.reload({ waitUntil: 'networkidle' })
+    if (await panel.isVisible()) await panel.getByRole('button', { name: '关闭助手', exact: true }).click()
+    await catalog.getByRole('button', { name: '东华大学研究生论文格式模板', exact: true }).waitFor()
+    await catalog.locator('.el-loading-mask').waitFor({ state: 'hidden' })
+    assert.equal(await catalog.getByRole('tab', { name: /模板与参考论文/ }).getAttribute('aria-selected'), 'true')
+    assert.ok(!/优先关系待确认|版本待确认|检测关联：未启用/.test(await catalog.innerText()))
+    await screenshot('00_knowledge_overview')
+    record('default_templates_view_has_no_version_banners_and_is_restored_after_reload')
+    assert.deepEqual(evidence.page_errors, [])
+    evidence.source_hashes = sources.map(source => ({ id: source.resource_id, sha256: source.sha256 }))
+  } finally {
+    await fs.writeFile(path.join(output, 'evidence.json'), JSON.stringify(evidence, null, 2))
+    await browser.close()
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1 })

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 import os
 import shutil
+import stat
 from pathlib import Path
 from datetime import datetime
 import logging
@@ -357,6 +358,7 @@ def create_copy(original_path: str, output_dir: str) -> Optional[str]:
         os.makedirs(output_dir, exist_ok=True)
         copy_path = os.path.join(output_dir, copy_name)
         shutil.copy(original_path, copy_path)
+        os.chmod(copy_path, stat.S_IREAD | stat.S_IWRITE)
         return copy_path
     except Exception as e:
         logger.error(f"create_copy failed: {e}")

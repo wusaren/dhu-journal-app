@@ -19,7 +19,7 @@ apiClient.interceptors.request.use(
     const userStr = localStorage.getItem('user')
     if (userStr) {
       try {
-        const user = JSON.parse(userStr)
+        JSON.parse(userStr)
         // 对于session认证，确保withCredentials为true
         config.withCredentials = true
       } catch {

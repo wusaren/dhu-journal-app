@@ -1,0 +1,18 @@
+[
+  {"id":"segmentation-technical","pair":"segmentation","mode":"direct","outcome_type":"algorithm","title":"少样本分割结合类别原型","direction":"比较新类别像素识别效果与基线","expected":"dhu-master-2025-wangyicong","anchors":["语义分割","支持原型","潜在对象"]},
+  {"id":"segmentation-casual","pair":"segmentation","mode":"paraphrase","outcome_type":"algorithm","title":"只有两三张画好区域的图，怎样让程序在陌生图片上圈出同类物体","direction":"希望少画一些轮廓也能定位物体边界","expected":"dhu-master-2025-wangyicong","anchors":["语义分割","支持原型","潜在对象"]},
+  {"id":"stent-technical","pair":"stent","mode":"direct","outcome_type":"application","title":"可降解输尿管支架的轴向拉伸与径向压缩仿真","direction":"比较不同结构的力学表现","expected":"dhu-master-2025-liudongchen","anchors":["输尿管支架","力学性能","优化仿真"]},
+  {"id":"stent-casual","pair":"stent","mode":"paraphrase","outcome_type":"application","title":"比较两种会自行吸收的导尿撑管，哪一种不容易被压扁","direction":"先用软件试算受挤和伸长后的表现，再决定结构","expected":"dhu-master-2025-liudongchen","anchors":["输尿管支架","力学性能","优化仿真"]},
+  {"id":"robot-technical","pair":"robot","mode":"direct","outcome_type":"hybrid","title":"机械臂的抓取稳定性和定向投掷","direction":"比较仿真训练和实机执行结果","expected":"dhu-master-2025-lianghaotian","anchors":["投掷","抓取质量","机械臂"]},
+  {"id":"robot-casual","pair":"robot","mode":"paraphrase","outcome_type":"hybrid","title":"让机器手把桌上的东西拿起来，朝不同区域丢过去","direction":"先在虚拟场景练习，之后在硬件上测试","expected":"dhu-master-2025-lianghaotian","anchors":["投掷","抓取质量","机械臂"]},
+  {"id":"plants-technical","pair":"plants","mode":"direct","outcome_type":"algorithm","title":"植物点云降采样与器官分割","direction":"保留茎叶形状并标注每个器官实例","expected":"dhu-master-2025-zhouzhaoyi","anchors":["降采样","植物点云","器官实例"]},
+  {"id":"plants-casual","pair":"plants","mode":"paraphrase","outcome_type":"algorithm","title":"三维相机扫一株植物后点太密，想只留下能看清枝叶的那部分","direction":"还希望自动给每片叶子和每段茎编号","expected":"dhu-master-2025-zhouzhaoyi","anchors":["降采样","植物点云","器官实例"]},
+  {"id":"energy-technical","pair":"energy","mode":"direct","outcome_type":"algorithm","title":"边缘推理任务调度和电压频率联动降低能耗","direction":"同时满足推理时延和多任务处理需求","expected":"dhu-master-2025-zhangyuhao","anchors":["边缘计算","推理任务","动态电压频率缩放"]},
+  {"id":"energy-casual","pair":"energy","mode":"paraphrase","outcome_type":"algorithm","title":"设备在现场运算很耗电，又不能让任务排队太久","direction":"考虑在忙的时候调快处理速度，空闲时降低耗电","expected":"dhu-master-2025-zhangyuhao","anchors":["边缘计算","推理任务","动态电压频率缩放"]},
+  {"id":"tremor-technical","pair":"tremor","mode":"direct","outcome_type":"hybrid","title":"可穿戴惯性传感器与静止性震颤分级","direction":"做便于解释结果的评估工具并验证识别准确性","expected":"dhu-master-2025-gaozhenyu","anchors":["帕金森","静止性震颤","可解释"]},
+  {"id":"tremor-casual","pair":"tremor","mode":"paraphrase","outcome_type":"hybrid","title":"用手环读数辅助判断手不动时抖得有多厉害","direction":"评估时需要解释程序为什么把某段波形判得更重","expected":"dhu-master-2025-gaozhenyu","anchors":["帕金森","静止性震颤","可解释"]},
+  {"id":"control-inscriptions","mode":"control","outcome_type":"unspecified","title":"唐代墓志中的女性命名","direction":"比较不同地区的出土碑刻及家族称谓"},
+  {"id":"control-textile","mode":"control","outcome_type":"algorithm","title":"织物紫外透过率与染色配方","direction":"分析不同染料和织法下防晒纺织物的光谱表现"},
+  {"id":"control-meals","mode":"control","outcome_type":"application","title":"大学食堂的价格对学生选餐的影响","direction":"用问卷记录不同套餐的选择和饮食预算"},
+  {"id":"control-heating","mode":"control","outcome_type":"hybrid","title":"人工智能辅助城市寒潮供暖调度","direction":"预测冬季各小区的供热峰值，再分配锅炉和热网负荷"}
+]

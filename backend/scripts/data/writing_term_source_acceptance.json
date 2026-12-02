@@ -1,0 +1,12 @@
+[
+  {"id": "robot-grasp", "title": "机器人拿起物体并投到指定区域", "condition": "机器人拿起物体", "kind": "object", "sources": ["dhu-master-2025-lianghaotian"], "anchors": ["抓取"]},
+  {"id": "robot-hardware-validation", "title": "机械臂抓取物体并投向指定区域", "condition": "在硬件上测试", "kind": "validation", "sources": ["dhu-master-2025-lianghaotian", "dhu-master-2025-huangjiacui"], "anchors": ["物理平台实验", "真实环境", "实机", "真实机器人"]},
+  {"id": "plants-organ-labels", "title": "三维相机扫一株植物，保留枝叶的形状", "condition": "在三维图里给每片叶子编号", "kind": "method", "sources": ["dhu-master-2025-zhouzhaoyi"], "anchors": ["器官实例", "实例分割", "实例标注"]},
+  {"id": "plants-organ-labels-alternate", "title": "根据植物三维扫描研究叶片形态", "condition": "在三维模型中逐片标出叶子，给相邻的叶片各自留下标记", "kind": "other", "sources": ["dhu-master-2025-zhouzhaoyi"], "anchors": ["器官实例", "实例分割", "实例标注"]},
+  {"id": "edge-speed-control", "title": "设备在现场运算很耗电，又不能让任务排队太久", "condition": "按设备空闲或繁忙调节工作速度", "kind": "method", "sources": ["dhu-master-2025-zhangyuhao"], "anchors": ["频率", "任务调度", "资源调度", "电压"]},
+  {"id": "few-shot-labelled-examples", "title": "只给几张圈好对象的示例图，分割没见过的同类物体", "condition": "只给几张圈好对象的示例图，分割没见过的同类物体", "kind": "object", "sources": ["dhu-master-2025-wangyicong"], "anchors": ["小样本语义分割"]},
+  {"id": "operations-metrics", "title": "让运维系统提前发现运行指标异常", "condition": "用过去的运行数据预测接下来会不会突然偏离正常值", "kind": "method", "sources": ["dhu-master-2025-shenzijian"], "anchors": ["异常检测", "异常预测", "指标预测", "异常发现"]},
+  {"id": "unrelated-condition-under-valid-title", "title": "机器人抓取与投掷", "condition": "比较唐代墓志的出土年代与家族称谓", "kind": "object", "sources": [], "anchors": []},
+  {"id": "uncovered-individual-labels", "title": "地方档案馆旧照片的归档编号", "condition": "给每张照片编上号以便找到对应入藏记录", "kind": "method", "sources": [], "anchors": []},
+  {"id": "uncovered-research-area", "title": "明清青花瓷款识的年代考辨", "condition": "结合考古地层与器物铭文断代", "kind": "method", "sources": [], "anchors": []}
+]

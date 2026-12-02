@@ -99,7 +99,6 @@ class MinerUService:
             
             if response.status_code == 200:
                 result = response.json()
-                logger.info(f"MinerU响应数据: {result}")
                 
                 if result.get("code") == 0:
                     batch_id = result["data"]["batch_id"]
@@ -177,10 +176,10 @@ class MinerUService:
                         'message': f'上传失败，状态码: {res_upload.status_code}'
                     }
         except Exception as e:
-            logger.error(f"上传文件异常: {str(e)}")
+            logger.error("上传文件异常: %s", type(e).__name__)
             return {
                 'success': False,
-                'message': f'上传异常: {str(e)}'
+                'message': '文件上传请求未返回可确认的结果'
             }
     
     def get_batch_results(self, batch_id: str) -> Dict[str, Any]:
@@ -232,28 +231,37 @@ class MinerUService:
                 'message': f'查询异常: {str(e)}'
             }
     
-    def wait_for_completion(self, batch_id: str, max_wait_time: int = 600, poll_interval: int = 5) -> Dict[str, Any]:
+    def wait_for_completion(self, batch_id: str, max_wait_time: Optional[int] = None, poll_interval: int = 5,
+                            *, data_id: Optional[str] = None, single_poll: bool = False) -> Dict[str, Any]:
         """
         等待任务完成（轮询）
         
         参数:
             batch_id: 批量任务ID
-            max_wait_time: 最大等待时间（秒），默认10分钟
+            max_wait_time: 最大等待时间（秒），默认使用配置中的等待上限
             poll_interval: 轮询间隔（秒），默认5秒
         
         返回:
             任务结果
         """
-        start_time = time.time()
+        if max_wait_time is None:
+            max_wait_time = current_config.MINERU_MAX_WAIT_SECONDS
+
+        start_time = time.monotonic()
+        last_state = None
+        last_status_log = start_time - 60
         
         while True:
-            elapsed = time.time() - start_time
+            elapsed = time.monotonic() - start_time
             
             if elapsed >= max_wait_time:
+                logger.warning("MinerU任务等待超时: batch_id=%s, state=%s, elapsed=%ds", batch_id, last_state, elapsed)
                 return {
                     'success': False,
                     'state': 'timeout',
-                    'message': f'等待超时（超过{max_wait_time}秒）'
+                    'mineru_state': last_state,
+                    'batch_id': batch_id,
+                    'message': f'等待超时（超过{max_wait_time}秒，MinerU状态: {last_state or "未知"}，batch_id: {batch_id}）'
                 }
             
             query_result = self.get_batch_results(batch_id)
@@ -262,8 +270,20 @@ class MinerUService:
                 return query_result
             
             results = query_result['results']
+            if data_id and results:
+                matching = [row for row in results if isinstance(row, dict) and row.get('data_id') == data_id]
+                if len(matching) != 1:
+                    return {'success': False, 'state': 'unverified', 'message': 'MinerU结果与原任务不匹配'}
+                results = matching
             
             if not results:
+                state = 'no-result'
+                if single_poll:
+                    return {'success': False, 'state': state}
+                if state != last_state or time.monotonic() - last_status_log >= 60:
+                    logger.info("MinerU任务状态: batch_id=%s, state=%s, elapsed=%ds", batch_id, state, elapsed)
+                    last_status_log = time.monotonic()
+                last_state = state
                 time.sleep(poll_interval)
                 continue
             
@@ -287,12 +307,17 @@ class MinerUService:
                     'message': f'解析失败: {file_result.get("err_msg", "")}'
                 }
             elif state in ["pending", "running", "converting", "waiting-file"]:
-                if state == "running" and "extract_progress" in file_result:
-                    progress = file_result["extract_progress"]
+                if single_poll:
+                    return {'success': False, 'state': state}
+                if state != last_state or time.monotonic() - last_status_log >= 60:
+                    progress = file_result.get("extract_progress") or {}
                     logger.info(
-                        f"MinerU解析进度: {progress.get('extracted_pages', 0)}/"
-                        f"{progress.get('total_pages', 0)} 页"
+                        "MinerU任务状态: batch_id=%s, state=%s, progress=%s/%s, elapsed=%ds",
+                        batch_id, state, progress.get('extracted_pages', 0),
+                        progress.get('total_pages', 0), elapsed
                     )
+                    last_status_log = time.monotonic()
+                last_state = state
                 time.sleep(poll_interval)
             else:
                 return {
@@ -318,7 +343,7 @@ class MinerUService:
             zip_filename = f"{batch_id}.zip"
             zip_path = os.path.join(self.output_dir, zip_filename)
             
-            logger.info(f"开始下载结果压缩包: {zip_url}")
+            logger.info("开始下载MinerU结果: batch_id=%s", batch_id)
             response = requests.get(zip_url, timeout=300, stream=True)
             response.raise_for_status()
             
@@ -342,6 +367,14 @@ class MinerUService:
                 logger.warning(f"文件夹已存在，使用新名称: {extract_dir}")
             
             with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+                from pathlib import Path
+                root = Path(extract_dir).resolve()
+                if sum(item.file_size for item in zip_ref.infolist()) > 512 * 1024 * 1024 or len(zip_ref.infolist()) > 10000:
+                    raise ValueError('MinerU结果压缩包超过解压限制')
+                for item in zip_ref.infolist():
+                    target = (root / item.filename).resolve()
+                    if not target.is_relative_to(root) or (item.external_attr >> 16) & 0o170000 == 0o120000:
+                        raise ValueError('MinerU结果包含越界路径或符号链接')
                 zip_ref.extractall(extract_dir)
             
             logger.info(f"解压完成，保存到: {extract_dir}")
@@ -391,14 +424,14 @@ class MinerUService:
                 'message': '下载和解压成功'
             }
         except Exception as e:
-            logger.error(f"下载或解压失败: {str(e)}")
+            logger.error("下载或解压失败: %s", type(e).__name__)
             return {
                 'success': False,
                 'markdown_path': None,
                 'json_path': None,
                 'model_json_path': None,
                 'content_list_json_path': None,
-                'message': f'失败: {str(e)}'
+                'message': '下载或解压结果失败'
             }
     
     @staticmethod
@@ -627,4 +660,3 @@ class MinerUService:
                 'success': False,
                 'message': f'解析失败: {str(e)}'
             }
-

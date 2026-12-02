@@ -5,6 +5,7 @@
 
 import os
 import shutil
+import stat
 import re
 import json
 import logging
@@ -74,6 +75,7 @@ def create_document_copy(original_path: str, output_dir: str) -> Optional[str]:
         copy_path = os.path.join(output_dir, copy_filename)
         
         shutil.copy(original_path, copy_path)
+        os.chmod(copy_path, stat.S_IREAD | stat.S_IWRITE)
         logger.info(f"文档副本已创建: {copy_path}")
         return copy_path
     except Exception as e:
@@ -117,43 +119,9 @@ def find_title_by_abstract(doc, language='chinese'):
     返回：
         标题段落对象，未找到返回None
     """
-    # 先找到摘要位置
-    abstract_keywords = ['摘 要', '摘要'] if language == 'chinese' else ['Abstract', 'ABSTRACT']
-    abstract_idx = None
-    
-    for idx, paragraph in enumerate(doc.paragraphs):
-        text = paragraph.text.strip()
-        if not text:
-            continue
-        
-        # 检查是否匹配摘要标题
-        if language == 'chinese':
-            if re.match(r'^\s*摘\s要\s*$', text) or text == '摘要':
-                abstract_idx = idx
-                break
-        else:
-            if re.match(r'^\s*Abstract\s*$', text, re.IGNORECASE):
-                abstract_idx = idx
-                break
-    
-    if abstract_idx is None or abstract_idx == 0:
-        return None
-    
-    # 从摘要上方开始查找标题
-    for i in range(abstract_idx - 1, -1, -1):
-        paragraph = doc.paragraphs[i]
-        text = paragraph.text.strip()
-        if text:
-            # 检查是否包含中文字符（中文标题）或全大写英文（英文标题）
-            if language == 'chinese':
-                if re.search(r'[\u4e00-\u9fff]', text):
-                    return paragraph
-            else:
-                # 英文标题：检查是否全大写（排除纯数字或特殊符号）
-                if re.search(r'[A-Z]', text) and text.isupper():
-                    return paragraph
-    
-    return None
+    from services.Chinese_paper_detect.Title_detect import find_abstract_start, find_title_paragraph
+    paragraph, _ = find_title_paragraph(doc, find_abstract_start(doc, language), language)
+    return paragraph
 
 
 def find_paragraph_by_regex(doc, pattern, flags=0):
@@ -1442,43 +1410,8 @@ def add_all_comments(doc_path, copy_path, issues_list):
                 language = locate_data if isinstance(locate_data, str) else 'chinese'
                 paragraph = find_title_by_abstract(doc, language)
                 if not paragraph:
-                    logger.warning(f"无法通过摘要位置定位标题（语言: {language}），尝试使用文本定位")
-                    # 如果找不到，尝试使用文本定位作为备选
-                    # 这里可以从报告中获取标题文本，但为了简化，我们使用关键字定位
-                    if language == 'chinese':
-                        # 尝试查找包含中文的段落（可能是标题）
-                        for para in doc.paragraphs:
-                            if para.text and re.search(r'[\u4e00-\u9fff]', para.text):
-                                # 检查是否在摘要之前
-                                para_idx = None
-                                abstract_idx = None
-                                for idx, p in enumerate(doc.paragraphs):
-                                    if p is para:
-                                        para_idx = idx
-                                    if p.text and ('摘 要' in p.text or '摘要' in p.text):
-                                        abstract_idx = idx
-                                        break
-                                if para_idx is not None and abstract_idx is not None and para_idx < abstract_idx:
-                                    paragraph = para
-                                    break
-                    else:
-                        # 英文标题：查找全大写的段落
-                        for para in doc.paragraphs:
-                            if para.text and para.text.strip():
-                                text = para.text.strip()
-                                if re.search(r'[A-Z]', text) and text.isupper():
-                                    # 检查是否在 Abstract 之前
-                                    para_idx = None
-                                    abstract_idx = None
-                                    for idx, p in enumerate(doc.paragraphs):
-                                        if p is para:
-                                            para_idx = idx
-                                        if p.text and re.match(r'^\s*Abstract\s*$', p.text, re.IGNORECASE):
-                                            abstract_idx = idx
-                                            break
-                                    if para_idx is not None and abstract_idx is not None and para_idx < abstract_idx:
-                                        paragraph = para
-                                        break
+                    logger.warning(f"无法可靠定位标题（语言: {language}），跳过批注，不猜测封面或作者段落")
+                    continue
             
             if paragraph:
                 # 构建批注内容

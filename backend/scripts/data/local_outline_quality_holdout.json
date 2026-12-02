@@ -1,0 +1,41 @@
+[
+  {
+    "id": "related-work-is-not-own-comparison", "subject": "人工用例：美术教室排课记录", "outcome_type": "application",
+    "sources": [{"citation_id": "K000000000011", "kind": "evaluation", "excerpt": "前人的文章介绍过对照组与基线比较。本章只记录教室开放时间，没有用这些做法开展验证。"}],
+    "expected": []
+  },
+  {
+    "id": "planned-metric-is-not-evidence", "subject": "人工用例：社团活动预约提醒", "outcome_type": "hybrid",
+    "sources": [{"citation_id": "K000000000012", "kind": "evaluation", "excerpt": "后续才会定义评价指标和基线方案。本节仅给出活动日期，没有实际评价流程或测试记录。"}],
+    "expected": []
+  },
+  {
+    "id": "specific-failure-is-valid-evidence", "subject": "人工用例：展厅人数统计", "outcome_type": "algorithm",
+    "sources": [{"citation_id": "K000000000013", "kind": "evaluation", "excerpt": "失败案例集中在入口同时有两批参观者的时段。两批记录混在一起，导致计数误差增大。"}],
+    "expected": [{"chapter": "evaluation", "action": "explain_failures", "citation_id": "K000000000013", "quote": "失败案例集中在入口同时有两批参观者的时段。两批记录混在一起，导致计数误差增大。", "anchor": "入口同时有两批参观者"}]
+  },
+  {
+    "id": "reference-value-is-not-a-student-result", "subject": "人工用例：打印登记按时处理率", "outcome_type": "application",
+    "sources": [{"citation_id": "K000000000014", "kind": "evaluation", "excerpt": "按时处理率指标为当天处理数除以当天登记总数。该人工示例的记录值为百分之九十。"}],
+    "expected": [{"chapter": "evaluation", "action": "define_metrics", "citation_id": "K000000000014", "quote": "按时处理率指标为当天处理数除以当天登记总数。", "anchor": "当天处理数除以"}]
+  },
+  {
+    "id": "two-supported-evaluation-moves", "subject": "人工用例：礼堂借用提醒方案", "outcome_type": "hybrid",
+    "sources": [{"citation_id": "K000000000015", "kind": "evaluation", "excerpt": "以不发送提醒的时段作为基线，用同一份借用记录对比两种方案。完成率指标等于完整填写记录数除以全部记录数。"}],
+    "expected": [
+      {"chapter": "evaluation", "action": "compare_baselines", "citation_id": "K000000000015", "quote": "以不发送提醒的时段作为基线，用同一份借用记录对比两种方案。", "anchor": "不发送提醒的时段"},
+      {"chapter": "evaluation", "action": "define_metrics", "citation_id": "K000000000015", "quote": "完成率指标等于完整填写记录数除以全部记录数。", "anchor": "完整填写记录数除以"}
+    ]
+  },
+  {
+    "id": "read-method-and-workflow-separately", "subject": "人工用例：失物招领信息整理", "outcome_type": "hybrid",
+    "sources": [
+      {"citation_id": "K000000000016", "kind": "method", "excerpt": "算法将未分类的物品描述作为输入，整理词形后输出候选类别及排序。"},
+      {"citation_id": "K000000000017", "kind": "implementation", "excerpt": "一条使用流程从学生登记失物开始，经过值班人员确认，最后在查询界面显示领取状态。"}
+    ],
+    "expected": [
+      {"chapter": "method", "action": "trace_inputs", "citation_id": "K000000000016", "quote": "算法将未分类的物品描述作为输入，整理词形后输出候选类别及排序。", "anchor": "输出候选类别"},
+      {"chapter": "implementation", "action": "follow_workflow", "citation_id": "K000000000017", "quote": "一条使用流程从学生登记失物开始，经过值班人员确认，最后在查询界面显示领取状态。", "anchor": "显示领取状态"}
+    ]
+  }
+]

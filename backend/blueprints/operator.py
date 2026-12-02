@@ -8,6 +8,7 @@ from flask_security import auth_required
 import logging
 import os
 from datetime import datetime
+from uuid import uuid4
 
 from models import db, BatchJob, PaperCheckResult
 from services.batch_check_service import BatchCheckService
@@ -88,6 +89,7 @@ def start_batch_check():
         directory_path = data.get('directory_path')
         pass_threshold = data.get('pass_threshold', 85.0)
         modules = data.get('modules')  # 可选，检测模块列表
+        check_terms = data.get('check_terms', False)
         
         if not directory_path:
             return jsonify({'success': False, 'message': '请提供论文目录路径'}), 400
@@ -96,7 +98,8 @@ def start_batch_check():
         result = service.start_batch_check(
             directory_path=directory_path,
             pass_threshold=pass_threshold,
-            modules=modules
+            modules=modules,
+            check_terms=check_terms
         )
         
         if result['success']:
@@ -571,7 +574,7 @@ def upload_folder_and_check():
 
         # 创建临时目录
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        temp_dir = os.path.join('uploads/batch_check', 'temp', f'upload_{timestamp}')
+        temp_dir = os.path.join('uploads/batch_check', 'temp', f'upload_{timestamp}_{uuid4().hex[:12]}')
         os.makedirs(temp_dir, exist_ok=True)
 
         # 解析并保存文件
@@ -585,7 +588,7 @@ def upload_folder_and_check():
             parsed = batch_service.parse_filename(original_filename)
             if parsed:
                 # 保存文件 - 只使用文件名，不保留路径结构
-                safe_filename = secure_filename(original_filename)
+                safe_filename = f'{uuid4().hex}_{secure_filename(original_filename) or "paper.docx"}'
                 file_path = os.path.join(temp_dir, safe_filename)
                 f.save(file_path)
 
@@ -661,6 +664,7 @@ def start_batch_check_from_upload():
         temp_dir = data.get('temp_dir', '')
         pass_threshold = data.get('pass_threshold', 85.0)
         modules = data.get('modules')
+        check_terms = data.get('check_terms', False)
 
         if not files:
             return jsonify({'success': False, 'message': '没有论文文件'}), 400
@@ -670,7 +674,8 @@ def start_batch_check_from_upload():
             files=files,
             temp_dir=temp_dir,
             pass_threshold=pass_threshold,
-            modules=modules
+            modules=modules,
+            check_terms=check_terms
         )
 
         if result['success']:

@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.agent-ui.json",
+  "include": ["../src/components/FormatCheckDetails.vue", "../src/api/formatResultUi.ts"]
+}
