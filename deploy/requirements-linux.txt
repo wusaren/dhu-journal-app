@@ -1,6 +1,7 @@
 gunicorn>=23,<26
 Flask==3.1.2
 Flask-Security==5.6.2
+bleach==6.3.0
 Flask-Session==0.8.0
 Flask-Cors>=4,<7
 Flask-SQLAlchemy>=3.0.5,<4
