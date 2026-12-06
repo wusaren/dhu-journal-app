@@ -12,7 +12,7 @@ COPY --from=ui-build /src/dist/ /usr/share/nginx/html/
 FROM python:3.11-slim-bookworm AS core
 WORKDIR /app/backend
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-RUN pip install --no-cache-dir openjiuwen==0.1.10 python-docx flask && python -c "from openjiuwen.core.runner.runner import Runner"
+RUN pip install --no-cache-dir 'openjiuwen[sqlite]==0.1.10' python-docx flask && python -c "from openjiuwen.core.runner.runner import Runner"
 COPY backend/ ./
 CMD ["python","agent_core_service.py"]
 
