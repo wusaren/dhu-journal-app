@@ -1,0 +1,92 @@
+name: dhu-journal
+services:
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: journal
+      MYSQL_USER: journal_app
+      MYSQL_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
+    volumes: [mysql:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  backend:
+    build: {context: ., dockerfile: deploy/Dockerfile, target: backend}
+    restart: unless-stopped
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    environment:
+      FLASK_ENV: production
+      LOG_LEVEL: INFO
+      DB_TYPE: mysql
+      DB_HOST: db
+      DB_USER: journal_app
+      DB_NAME: journal
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY}
+      SECURITY_PASSWORD_SALT: ${SECURITY_PASSWORD_SALT:?set SECURITY_PASSWORD_SALT}
+      AGENT_INTERNAL_TOKEN: ${AGENT_INTERNAL_TOKEN:?set AGENT_INTERNAL_TOKEN}
+      AGENT_CORE_URL: http://127.0.0.1:5055
+      AGENT_MODE: react
+      TRANSFORMERS_OFFLINE: "1"
+    volumes:
+      - ./data/instance:/app/backend/instance
+      - uploads:/app/backend/uploads
+      - user_configs:/app/backend/user_configs
+      - images:/app/backend/images
+      - mineru:/app/backend/mineru_output
+      - ./data/term/scibert:/app/backend/services/.term-models/scibert:ro
+      - ./data/term/mini:/app/backend/services/all-MiniLM-L6-v2:ro
+      - ./data/term/roberta:/app/backend/services/spanner/roberta-cnki-mlm:ro
+      - ./data/term/text2vec:/app/backend/services/spanner/text2vec-base-chinese:ro
+      - ./data/term/sner_terms.ckpt:/app/backend/services/spanner/sner_terms.ckpt:ro
+      - ./data/term/computer_science_idf.json:/app/backend/services/spanner/computer_science_idf.json:ro
+    healthcheck:
+      test: ["CMD","python","-c","from urllib.request import urlopen; urlopen('http://127.0.0.1:5000/api/health',timeout=8)"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+  core:
+    build: {context: ., dockerfile: deploy/Dockerfile, target: core}
+    restart: unless-stopped
+    network_mode: service:backend
+    depends_on:
+      backend: {condition: service_started}
+    environment:
+      AGENT_INTERNAL_TOKEN: ${AGENT_INTERNAL_TOKEN:?set AGENT_INTERNAL_TOKEN}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      MODEL_PROVIDER: OpenAI
+      MODEL_NAME: qwen-plus
+      API_BASE: https://dashscope.aliyuncs.com/compatible-mode/v1
+    volumes: ["./data/instance/paper_knowledge:/app/backend/instance/paper_knowledge:ro"]
+    healthcheck:
+      test: ["CMD","python","-c","from urllib.request import urlopen; urlopen('http://127.0.0.1:5055/health',timeout=5)"]
+      interval: 15s
+      timeout: 8s
+      retries: 10
+  web:
+    build: {context: ., dockerfile: deploy/Dockerfile, target: web}
+    restart: unless-stopped
+    ports: ["127.0.0.1:18080:80"]
+    depends_on:
+      backend: {condition: service_healthy}
+volumes:
+  mysql: {}
+  uploads: {}
+  user_configs: {}
+  images: {}
+  mineru: {}
