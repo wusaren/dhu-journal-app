@@ -12,13 +12,11 @@ from agent.role_policy import allowed_intents, normalize_role
 from agent.task_store import RequestConflict
 from agent.tools import run_format_check, run_term_check
 from models import FormatCheckFile, db
-from services.check_docx_reader import document_text, read_document
-from services.numeric_consistency import MAX_PAPER_CHARS, run_numeric
-from services.paper_check_history import KINDS, PaperCheckHistory, structure_requires_review, submission_fingerprint, submission_kinds, validate_submission
+from services.document_check_tools import run_document_check
+from services.paper_check_history import KINDS, PaperCheckHistory, numeric_requires_review, structure_requires_review, submission_fingerprint, submission_kinds, validate_submission
 from services.paper_file_catalog import list_word_papers
-from services.paper_structure_check import inspect_structure
 from services.paper_structure_report import structure_review_report
-from services.word_file_service import owns_word_upload
+from services.structure_semantic_review import advice_outline
 from services.writing_advice_history import WritingAdviceHistory
 
 
@@ -40,28 +38,10 @@ def _run_workspace_tool(action, record, data, store):
         return run_format_check(record, data['format_profile'], modules=data['modules'])
     if action == 'term_check':
         return run_term_check(record)
-    if not owns_word_upload(store, record, current_user.fs_uniquifier):
-        return {'success': False, 'message': '这份旧原件没有当前账号的上传记录，请重新上传 Word 后再做数值或结构检查。'}
-    if Path(record.temp_file_path).suffix.lower() != '.docx':
-        return {'success': False, 'message': '数值和结构检查需要 DOCX 原件。'}
-    try:
-        with Path(record.temp_file_path).open('rb') as stream:
-            document = read_document(stream)
-        if action == 'structure_check':
-            result = inspect_structure(document, filename=record.title)
-            return {'success': True, 'data': result}
-        heading_offsets = []
-        text = document_text(document, heading_offsets=heading_offsets)
-        if len(text) > MAX_PAPER_CHARS:
-            return {'success': False, 'message': '正文超过数值检测可读取的长度上限。'}
-        result = run_numeric({'paperText': text, 'headingOffsets': heading_offsets, 'language': data['numeric_language'], 'useLLM': False})
-        if not result['success']:
-            return {'success': False, 'message': result['message']}
-        return {'success': True, 'data': result}
-    except ValueError as exc:
-        return {'success': False, 'message': str(exc)}
-    except OSError:
-        return {'success': False, 'message': '论文原件暂不可读取，请重新上传。'}
+    if action == 'structure_check' and data.get('semantic_review'):
+        return run_document_check(action, record, store, current_user.fs_uniquifier, semantic_review=True,
+                                  linked_outline=data.get('_linked_outline'))
+    return run_document_check(action, record, store, current_user.fs_uniquifier, data.get('numeric_language', 'zh'))
 
 
 @paper_checks_bp.get('/files')
@@ -143,6 +123,7 @@ def start_page_check():
     owner, request_id = current_user.id, data['request_id']
     prior = history.store.get_request('workspace-' + request_id, owner)
     writing_origin = None
+    linked_outline = None
     if prior is None:
         if 'writing_advice_id' in data:
             try:
@@ -155,6 +136,8 @@ def start_page_check():
             # Snapshot the selected generation, never the mutable draft or a title match.
             writing_origin = {'schemaVersion': 1, 'adviceId': advice['id'], 'fields': advice['fields'],
                               'generatedAt': advice['result']['generated_at'], 'savedAt': advice['saved_at']}
+            if data.get('semantic_review'):
+                linked_outline = advice_outline(advice)
         record = FormatCheckFile.query.get(data['file_id'])
         if not record or not record.temp_file_path or not Path(record.temp_file_path).is_file():
             return jsonify(success=False, data={'accepted': False}, message='论文原件不可用，请重新上传。'), 404
@@ -184,7 +167,7 @@ def start_page_check():
     results = {}
     for action in checks:
         result = history.store.execute_tool_once(task_id, owner, action, record.id,
-            lambda: _run_workspace_tool(action, record, data, history.store), plan=plan)
+            lambda: _run_workspace_tool(action, record, {**data, '_linked_outline': linked_outline}, history.store), plan=plan)
         results[action] = result
         if result.get('status') in ('uncertain', 'in_progress'):
             break
@@ -193,8 +176,7 @@ def start_page_check():
             db.session.rollback()
     successes = sum(bool(item.get('success')) for item in results.values())
     needs_review = any((action == 'structure_check' and structure_requires_review(item['data']))
-                       or (action == 'numeric_check' and (not item['data']['comparison']['summary']['matched']
-                           or item['data'].get('sections', {}).get('omitted_count')))
+                       or (action == 'numeric_check' and numeric_requires_review(item['data']))
                        for action, item in results.items() if item['success'])
     status = ('partial' if successes == len(checks) and needs_review else
               'completed' if successes == len(checks) else 'uncertain' if result.get('status') == 'uncertain'

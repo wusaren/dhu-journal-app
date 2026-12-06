@@ -14,7 +14,7 @@ export interface KnowledgeResource {
   reference_pdf?: { filename: string; sha256: string; size: number; page_count: number; downloadable?: boolean; model_excerpts?: boolean }
   paper?: { author: string; authors?: string[]; school?: string; college?: string; discipline: string; degree?: string
     selection_year?: number; selection_status?: string; selection_title?: string; selection_url?: string
-    notice_date?: string; file_format: string; provenance?: 'public_local_thesis'
+    notice_date?: string; file_format: string; provenance?: 'public_local_thesis' | 'local_cohort'; cohort?: string; outcome_hint?: string
     year?: number; venue?: string; publication_type?: 'conference'; source_url?: string; license?: string; license_url?: string }
 }
 export interface KnowledgeList {
@@ -28,6 +28,7 @@ export interface KnowledgeExcerpt {
   citation_id: string; resource_id: string; title: string; source: string; version: string
   section: string; excerpt: string; sha256: string; scope: string; content_kind: string
   file_type?: 'PDF'
+  downloadable?: boolean
 }
 export interface KnowledgeSearchResult {
   status: 'found' | 'no_match' | 'not_indexed' | 'needs_specific_query'
@@ -59,10 +60,11 @@ export const knowledgeService = {
   remove(id: string): Promise<{ success: boolean; message?: string }> {
     return apiClient.delete(`/knowledge/resources/${encodeURIComponent(id)}`, mutationStatus) as unknown as Promise<{ success: boolean; message?: string }>
   },
-  downloadUrl(id: string, expectedSha256?: string, fileType?: 'PDF') {
+  downloadUrl(id: string, expectedSha256?: string, fileType?: 'PDF', display?: 'inline') {
     const params = new URLSearchParams()
     if (expectedSha256 !== undefined) params.set('expected_sha256', expectedSha256)
     if (fileType) params.set('file_type', fileType)
+    if (display) params.set('display', display)
     const query = params.toString()
     return `/api/knowledge/resources/${encodeURIComponent(id)}/download${query ? '?' + query : ''}`
   },

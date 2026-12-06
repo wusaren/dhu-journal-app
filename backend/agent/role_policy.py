@@ -19,10 +19,12 @@ ROLE_ALIASES = {
 
 ROLE_INTENTS = {
     ADMIN_ROLE: set(),
-    STUDENT_ROLE: {"format_check", "term_check", "paper_check", "general_chat", "result_followup"},
+    STUDENT_ROLE: {"format_check", "term_check", "structure_check", "numeric_check", "paper_check", "general_chat", "result_followup"},
     SECRETARY_ROLE: {
         "format_check",
         "term_check",
+        "structure_check",
+        "numeric_check",
         "paper_check",
         "batch_check",
         "mineru_extract",

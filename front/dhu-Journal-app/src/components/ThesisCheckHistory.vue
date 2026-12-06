@@ -1,7 +1,15 @@
 <template>
   <el-config-provider :locale="zhCn">
   <section class="check-history" :aria-label="student ? '学生检测历史' : '账号检测历史'">
-    <header class="history-heading"><div><h2>{{ student ? '学生检测历史' : supervisor ? '我的检测历史' : '检测历史' }}</h2><span>{{ student ? `${student.username} · 学位论文 · 只读` : '当前账号 · 学位论文' }}</span></div><div class="heading-actions"><el-tooltip content="刷新历史"><el-button :icon="Refresh" aria-label="刷新检测历史" :loading="loading" @click="load" /></el-tooltip><el-button v-if="!student" :icon="Plus" :disabled="actionBusy" @click="emit('newCheck')">新建检测</el-button></div></header>
+    <header class="history-heading"><span class="history-total" aria-live="polite">{{ !loggedIn ? '登录后查看检测记录' : loading ? '正在读取记录…' : error ? '记录数暂不可用' : `共 ${total} 条检测记录` }}</span><div class="heading-actions"><el-tooltip content="刷新历史"><el-button :icon="Refresh" aria-label="刷新检测历史" :loading="loading" @click="load" /></el-tooltip><el-button v-if="!student" :icon="Plus" :disabled="actionBusy" @click="emit('newCheck')">新建检测</el-button></div></header>
+    <section v-if="discussing && canDiscuss && detail?.record" class="discussion-report" aria-label="正在解读的报告">
+      <header class="history-heading"><div><h3>{{ detail.record.title }}</h3><small>{{ paperCheckLabels[detail.record.kind] }} · 轮次 {{ detail.record.id.slice(0, 8) }}</small></div>
+        <el-button @click="closeDetail">退出本轮解读</el-button></header>
+      <PaperStructureResult v-if="detail.record.kind === 'structure'" :key="detail.record.id" :data="detail.result!.data as StructureData" />
+      <FormatRunResult v-else-if="detail.record.kind === 'format'" :record="detail.record" :model="detailModel" />
+      <PaperNumericResult v-else-if="detail.record.kind === 'numeric'" :data="detail.result!.data as NumericData" />
+      <div v-else class="term-meta">候选术语 {{ detail.record.total ?? '未记录' }} 个 <template v-if="detail.result?.data?.language !== 'zh'">· 疑似新术语 {{ detail.result?.data?.new_terms?.length ?? '未记录' }} 个</template> · 相似术语对 {{ detail.result?.data?.similar_pairs?.length ?? '未记录' }} 组</div>
+    </section>
     <div class="history-filters">
       <el-input v-model="query" :prefix-icon="Search" maxlength="200" placeholder="搜索论文题目" clearable aria-label="搜索检测历史" @keyup.enter="applyFilters" @clear="applyFilters" />
       <el-select v-model="kind" placeholder="全部检测" clearable aria-label="历史检测类型" @change="applyFilters"><el-option v-for="value in historyKinds" :key="value" :label="paperCheckLabels[value]" :value="value" /></el-select>
@@ -10,7 +18,6 @@
       <el-button :icon="Search" @click="applyFilters">查询</el-button>
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <div class="history-total" aria-live="polite">{{ loggedIn ? `共 ${total} 条检测记录` : '登录后查看账号检测记录' }}</div>
     <el-table v-loading="loading" :data="items" class="history-table" row-key="id">
       <el-table-column label="论文与轮次" min-width="230"><template #default="{ row }"><div class="history-paper"><el-icon><Document /></el-icon><div><strong>{{ row.title }}</strong><small>#{{ row.fileId }} · {{ row.source === 'workspace' ? '页面检测' : '论文助手' }} · {{ row.id.slice(0, 8) }}</small></div></div></template></el-table-column>
       <el-table-column label="类型与范围" min-width="170"><template #default="{ row }"><span class="kind-label">{{ paperCheckLabels[row.kind as PaperCheckKind] }}</span><small class="scope-label">{{ scopeLabel(row) }}</small></template></el-table-column>
@@ -21,7 +28,7 @@
     </el-table>
     <el-pagination v-if="total" v-model:current-page="page" :page-size="20" :total="total" layout="prev, pager, next" :pager-count="5" class="history-pagination" @current-change="load" />
     <el-collapse v-if="legacy.length" class="legacy-history"><el-collapse-item :title="`本机旧记录 · ${legacy.length} 条（未迁移）`" name="legacy"><el-table :data="legacy"><el-table-column prop="title" label="论文题目" min-width="200" /><el-table-column label="检测类型" width="105"><template #default="{ row }">{{ row.kind === 'format' ? '格式检测' : '术语检测' }}</template></el-table-column><el-table-column label="记录时间" width="155"><template #default="{ row }">{{ formatTime(row.createdAt) }}</template></el-table-column></el-table></el-collapse-item></el-collapse>
-    <el-dialog v-model="detailOpen" title="检测轮次详情" width="min(1120px, calc(100vw - 24px))" align-center append-to-body class="history-result-dialog" :close-on-click-modal="!actionBusy" :close-on-press-escape="!actionBusy" :show-close="!actionBusy" @update:model-value="detailVisibility">
+    <el-dialog :model-value="detailOpen && !discussing" title="检测轮次详情" width="min(1120px, calc(100vw - 24px))" align-center append-to-body class="history-result-dialog" :close-on-click-modal="!actionBusy" :close-on-press-escape="!actionBusy" :show-close="!actionBusy" @update:model-value="detailVisibility">
       <div v-loading="detailLoading" class="history-detail">
         <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" />
         <el-button v-if="detailError && isCheckReference(selectedReference)" text :icon="Refresh" :disabled="detailLoading || actionBusy" @click="viewReference(selectedReference, true)">重新读取本轮</el-button>
@@ -42,14 +49,14 @@
           <template v-else>
             <div v-if="detail.record.kind === 'terms'" class="snapshot-summary"><div><strong>{{ detail.record.total ?? '--' }}</strong><span>候选术语</span></div></div>
             <div v-if="detail.record.reportUrl || detail.record.annotatedUrl" class="snapshot-actions"><el-button v-if="detail.record.reportUrl" :icon="Download" @click="download(detail.record, false)">{{ detail.record.kind === 'structure' ? '本轮结构复核报告' : '本轮检测报告' }}</el-button><el-button v-if="detail.record.annotatedUrl" :icon="Document" @click="download(detail.record, true)">本轮批注文档</el-button></div>
-            <template v-if="detail.record.kind === 'terms'"><div class="term-meta">疑似新术语 {{ detail.result.data?.new_terms?.length ?? '--' }} 个 · 相似术语对 {{ detail.result.data?.similar_pairs?.length ?? '--' }} 组</div><div class="term-list"><span v-for="(term, index) in detail.result.data?.all_candidate_terms || []" :key="index">{{ term }}</span></div></template>
+            <template v-if="detail.record.kind === 'terms'"><div class="term-meta"><template v-if="detail.result.data?.language !== 'zh'">疑似新术语 {{ detail.result.data?.new_terms?.length ?? '--' }} 个 ·</template> 相似术语对 {{ detail.result.data?.similar_pairs?.length ?? '--' }} 组</div><div class="term-list"><span v-for="(term, index) in detail.result.data?.all_candidate_terms || []" :key="index">{{ term }}</span></div></template>
             <PaperNumericResult v-else-if="detail.record.kind === 'numeric' && detail.result.data" :data="detail.result.data as NumericData" />
-            <PaperStructureResult v-else-if="detail.record.kind === 'structure' && detail.result.data" :data="detail.result.data as StructureData" />
+            <PaperStructureResult v-else-if="detail.record.kind === 'structure' && detail.result.data" :key="detail.record.id" :data="detail.result.data as StructureData" />
           </template>
           </template>
         </template>
       </div>
-      <template #footer><div class="history-detail-actions"><el-button :disabled="actionBusy" @click="closeDetail">关闭</el-button><el-tooltip v-if="detail?.record && !student" :content="recheckReason || '准备原论文和检测范围，不会自动启动检测'"><span><el-button :icon="Refresh" :loading="actionBusy" :disabled="!!recheckReason || actionBusy" @click="emit('recheck', detail.record)">准备复检</el-button></span></el-tooltip></div></template>
+      <template #footer><div class="history-detail-actions"><el-button :disabled="actionBusy" @click="closeDetail">关闭</el-button><el-button v-if="canDiscuss" :icon="ChatDotRound" :disabled="actionBusy" @click="discussing = true; requestPageAssistant()">询问本轮报告</el-button><el-tooltip v-if="detail?.record && !student" :content="recheckReason || '准备原论文和检测范围，不会自动启动检测'"><span><el-button :icon="Refresh" :loading="actionBusy" :disabled="!!recheckReason || actionBusy" @click="emit('recheck', detail.record)">准备复检</el-button></span></el-tooltip></div></template>
     </el-dialog>
   </section>
   </el-config-provider>
@@ -58,10 +65,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Clock, Document, Download, Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { ChatDotRound, Clock, Document, Download, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { authService } from '@/api/authService'
 import { paperCheckHistoryService, paperCheckKinds, paperCheckLabels, type PaperCheckKind, type PaperCheckRun, type SavedCheck } from '@/api/paperCheckHistoryService'
+import { requestPageAssistant, savedReportHint, usePageAssistantSource } from '@/composables/usePageAssistant'
 import { normalizeFormatResult, type FormatResultDetails } from '@/api/formatResultUi'
 import { thesisModules, useDegreeWorkspace } from '@/stores/degreeWorkspace'
 import FormatRunResult from './FormatRunResult.vue'
@@ -115,12 +123,22 @@ function applyFilters() { if (page.value !== 1) page.value = 1; void load() }
 const detailOpen = ref(false), detailLoading = ref(false), detailError = ref(''), detail = shallowRef<SavedCheck | null>(null)
 const detailModel = shallowRef<FormatResultDetails | null>(null)
 const selectedReference = ref('')
+const discussing = ref(false)
+const canDiscuss = computed(() => !props.student && detailOpen.value && detail.value?.record?.id === selectedReference.value
+  && ['completed', 'partial'].includes(detail.value.record.status) && !!detail.value.result?.success && !!detail.value.result?.data)
+usePageAssistantSource(() => discussing.value && canDiscuss.value && detail.value?.record
+  ? savedReportHint('检测历史', detail.value.record) : ({
+  snapshot: { area: '检测历史', phase: detailOpen.value ? '查看历史轮次' : '浏览检测记录',
+    selection: [paperCheckLabels[kind.value as PaperCheckKind] || '全部检测类型'] },
+  message: detailOpen.value ? '这里展示的是原检测轮次；查看明细不会重新检测。' : '选择一条记录可以核对当时的检测范围和结果。'
+}))
 const recheckReason = computed(() => detail.value?.record ? recheckBlockReason(detail.value.record) : '尚未取得检测轮次。')
 let detailGeneration = 0
 function view(row: PaperCheckRun) { void viewReference(row.id, true); emit('openDetail', row.id) }
 async function viewReference(reference: unknown, force = false) {
   if (!force && detailOpen.value && selectedReference.value === reference) return
   const request = ++detailGeneration
+  discussing.value = false
   selectedReference.value = typeof reference === 'string' ? reference : 'invalid'
   detailOpen.value = true; detailLoading.value = true; detailError.value = ''; detail.value = null; detailModel.value = null
   if (!isCheckReference(reference)) { detailError.value = '检测轮次编号不正确，未读取其他轮次。'; detailLoading.value = false; return }
@@ -136,11 +154,12 @@ async function viewReference(reference: unknown, force = false) {
   finally { if (request === detailGeneration) detailLoading.value = false }
 }
 function closeDetail() {
+  discussing.value = false
   const hadSelection = !!selectedReference.value
   detailGeneration++; detailOpen.value = false; selectedReference.value = ''; detail.value = null; detailModel.value = null; detailError.value = ''; detailLoading.value = false
   if (hadSelection && props.reference != null) emit('closeDetail')
 }
-function detailVisibility(value: boolean) { if (!value) closeDetail() }
+function detailVisibility(value: boolean) { if (!value && !discussing.value) closeDetail() }
 watch(() => props.reference, reference => {
   if (reference != null && reference !== '') void viewReference(reference)
   else if (detailOpen.value) closeDetail()
@@ -167,6 +186,7 @@ onUnmounted(() => { generation++; detailGeneration++ })
 
 <style scoped>
 .check-history { color: #34424b; min-width: 0; }
+.discussion-report { padding-block: 12px 20px; margin-bottom: 18px; border-block: 1px solid #dbe4e2; }
 .history-heading, .heading-actions, .snapshot-heading { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
 .history-heading { margin-bottom: 25px; }.history-heading h2 { margin: 0 0 7px; font-size: 21px; font-weight: 600; }.history-heading > div > span { color: #919ca5; font-size: 12px; }.heading-actions .el-button + .el-button { margin-left: 0; }
 .history-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }.history-filters > .el-input { width: 250px; }.history-filters > .el-select { width: 125px; }.history-filters :deep(.el-date-editor) { width: 270px; flex-grow: 0; }.history-total { margin: 18px 0 12px; color: #8f9ba4; font-size: 12px; }.history-table { width: 100%; }

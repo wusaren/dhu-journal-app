@@ -20,7 +20,7 @@ from itsdangerous import URLSafeTimedSerializer
 from agent.knowledge_search import install_documents
 from agent.writing_advice_contract import (
     OutlineClosureError, complete_generated_outline, is_body_source, parse_advice,
-    parse_generated_advice, validate_advice_input,
+    parse_generated_advice, validate_advice_input, valid_outline_completion,
 )
 from blueprints.writing_requirements import writing_requirements_bp
 from models import Role, User, db, user_datastore
@@ -48,6 +48,7 @@ def fake_model(payload):
         advice['outline'][-1]['title'] = '总结与展望'
         for row in advice['outline']:
             row['children'] = [{'title': '章节组织', 'children': [{'title': '已有材料与放置位置'}]}]
+        advice['outline'][-1]['children'] = [{'title': '研究总结', 'children': []}]
     for row in advice['outline'] + advice['suggestions']:
         row.update(citation_ids=[], evidence_ids=[])
     if payload['sources']:
@@ -70,7 +71,8 @@ class OutlineCompletionTests(unittest.TestCase):
                 self.advice['outline'][-1]['title'] = title
                 self.assertEqual(complete_generated_outline(self.advice), (self.advice, None))
 
-    def test_adds_a_three_level_closure_without_changing_experiment_chapter_or_claiming_sources(self):
+    def test_adds_a_two_level_closure_without_changing_experiment_chapter_or_claiming_sources(self):
+        self.advice['outline'][-1]['children'] = deepcopy(self.advice['outline'][0]['children'])
         for title in ('实验分析与结果讨论', '实验结论', '本章小结'):
             with self.subTest(title=title):
                 self.advice['outline'][-1]['title'] = title
@@ -83,6 +85,8 @@ class OutlineCompletionTests(unittest.TestCase):
                 self.assertEqual(closing['title'], '总结与展望')
                 self.assertEqual(closing['citation_ids'], [])
                 self.assertEqual(closing['evidence_ids'], [])
+                self.assertTrue(closing['children'])
+                self.assertTrue(all(not s['children'] for s in closing['children']))
                 self.assertEqual(parse_generated_advice(finished, self.payload), finished)
                 self.assertEqual(parse_generated_advice(original, self.payload), original)
 
@@ -92,6 +96,33 @@ class OutlineCompletionTests(unittest.TestCase):
         finished, action = complete_generated_outline(self.advice)
         self.assertEqual(action, 'closing_moved')
         self.assertEqual(finished, {**self.advice, 'outline': chapters})
+
+    def test_depth_depends_on_role_not_chapter_number(self):
+        from agent.writing_advice_core import _directory_draft
+        for count in (4, 5, 7):
+            chapters = [[f'实验分析{n}', '说明实验安排。', [['实验设置', '比较方法']]] for n in range(1, count)]
+            chapters.append(['全文总结', '回顾工作与局限。', [['主要结论'], ['研究展望']]])
+            raw = dict(chapters=chapters, references=[], suggestions=[], questions=[])
+            with self.subTest(count=count):
+                result = parse_generated_advice(_directory_draft(raw, self.payload), self.payload)
+                self.assertEqual(result['outline'][-1]['children'][1], {'title':'研究展望','children':[]})
+                chapters[-1][2] = []
+                with self.assertRaises(ValueError):
+                    _directory_draft(raw, self.payload)
+                chapters[-1][2] = [['研究总结']]
+                chapters[-2] = ['实验结论', '分析实验结果。', [['实验指标']]]
+                with self.assertRaises(ValueError):
+                    _directory_draft(raw, self.payload)
+
+    def test_old_closure_stays_readable_new_closure_stops_at_sections(self):
+        historical = self.advice['outline'][-1]
+        historical['children'][0]['children'] = [{'title':'旧版三级标题'}]
+        self.assertEqual(parse_advice(self.advice, self.payload)['outline'][-1], historical)
+        self.assertEqual(parse_generated_advice(self.advice, self.payload)['outline'][-1]['children'][0]['children'], [])
+        from agent.writing_advice_contract import _closure_scaffold
+        for legacy in (True, False):
+            self.advice['outline'][-1] = _closure_scaffold(legacy=legacy)
+            self.assertTrue(valid_outline_completion('closing_added', self.advice))
 
     def test_requests_repair_instead_of_dropping_a_body_chapter(self):
         self.advice['outline'] = [{**self.advice['outline'][0], 'title': f'研究内容{n}'} for n in range(8)]
@@ -163,6 +194,19 @@ class WritingAdviceTests(unittest.TestCase):
         self.assertFalse((self.root / 'draft.sqlite3').exists())
         self.assertNotIn('fields', URLSafeTimedSerializer(self.app.secret_key, salt='writing-guidance-consent-v1').loads(preview['preview_token']))
 
+    def test_unexpected_failure_identifies_stage_without_logging_student_input(self):
+        for phase, target in [('preview', 'preview_advice'), ('generate', 'generate_advice')]:
+            body = {'fields': self.fields}
+            if phase == 'generate':
+                body.update(preview_token='test', consent=True)
+            with patch('blueprints.writing_requirements.' + target, side_effect=KeyError('private student text')), self.assertLogs(self.app.logger, 'ERROR') as logs:
+                response = self.client.post(self.url + '/' + phase, json=body)
+            self.assertEqual(response.status_code, 500)
+            self.assertEqual(response.json['code'], 'advice_' + phase + '_failed')
+            self.assertEqual('尚未开始生成' in response.json['message'], phase == 'preview')
+            self.assertIn('KeyError', logs.output[0])
+            self.assertNotIn('private student text', logs.output[0] + response.json['message'])
+
     def test_request_validation_missing_topic_and_consent(self):
         for body in ({}, {'fields': self.fields, 'sources': []}, {'fields': {**self.fields, 'owner': 2}}):
             self.assertEqual(self.client.post(self.url + '/preview', json=body).status_code, 400)
@@ -182,6 +226,7 @@ class WritingAdviceTests(unittest.TestCase):
             self.assertEqual(payload['fields']['requirements'], '')
             modeled = fake_model(payload)
             modeled['advice']['outline'][-1]['title'] = '实验分析与结果讨论'
+            modeled['advice']['outline'][-1]['children'] = deepcopy(modeled['advice']['outline'][0]['children'])
             return modeled
 
         with patch('services.writing_advice.call_writing_core', side_effect=model_without_closure) as model:
@@ -195,6 +240,26 @@ class WritingAdviceTests(unittest.TestCase):
         saved = self.save_history(result)
         self.assertEqual(saved.status_code, 200, saved.json)
         self.assertEqual(saved.json['data']['result']['outline_completion'], 'closing_added')
+
+    def test_research_excludes_school_and_adds_local_scale_only_after_generation(self):
+        for outcome, labels in [('hybrid',['hybrid']), ('unspecified',['algorithm','application','hybrid'])]:
+            fields = {**self.fields, 'outcome_type': outcome}
+            with patch('services.writing_advice.match_writing_resources', side_effect=AssertionError('school lookup')), \
+                    patch('services.writing_advice.call_writing_core', side_effect=fake_model) as model:
+                response = self.client.post(self.url + '/preview', json={'fields':fields, 'retrieval_mode':'research'})
+                self.assertEqual(response.status_code, 200, response.json)
+                preview = response.json['data']
+                self.assertEqual(preview['sources'], [])
+                result = self.generate(preview, fields=fields).json['data']
+                payload = model.call_args.args[0]
+                self.assertNotIn('cohort_scale', payload)
+                self.assertEqual(payload['sources'], [])
+                scale = result['cohort_scale']
+                self.assertEqual([g['outcome'] for g in scale['groups']], labels)
+                for group in scale['groups']:
+                    e = group['example']
+                    self.assertEqual(e['total'], e['zh'] + e['en'])
+                self.assertEqual(self.save_history(result).json['data']['result']['cohort_scale'], scale)
 
     def test_work_placement_is_checked_on_receipt_and_preserved_in_history(self):
         fields = {**self.fields, 'completed_work': '仅调用现成模型，未训练新模型。'}
@@ -326,12 +391,21 @@ class WritingAdviceTests(unittest.TestCase):
         result = {**legacy_fake_model(payload), 'sources': payload['sources'], 'model_used': True,
             'generated_at': '2026-11-16T00:00:00+00:00', 'detector_linked': False, 'requirements_saved': False, 'attachment_included': False}
         result.pop('success')
-        token = issue_save_receipt('owner-1', uuid4().hex, self.fields, result)
+        version = uuid4().hex
+        token = issue_save_receipt('owner-1', version, self.fields, result)
+        store = WritingAdviceHistory()
+        self.assertEqual(store.discussion_result('owner-1',version,token)['generation_id'],version)
+        self.assertIsNone(store.get('owner-1',version))
+        self.assertIsNone(store.discussion_result('owner-2',version,token))
+        self.assertIsNone(store.discussion_result('owner-1',uuid4().hex,token))
         saved = self.client.post(self.url + '/history', json={'save_token': token})
         self.assertEqual(saved.status_code, 200)
         restored = self.client.get(self.url + '/history/' + saved.json['data']['id'])
         self.assertEqual(restored.json['data']['result']['advice'], result['advice'])
         self.assertNotIn('schema_version', restored.json['data']['result']['advice'])
+        self.assertEqual(store.discussion_result('owner-1',version)['advice'],result['advice'])
+        self.assertTrue(store.remove('owner-1',version))
+        self.assertIsNone(store.discussion_result('owner-1',version,token))
 
     def test_contract_limits_and_source_precedence(self):
         payload = prepare_payload(1, self.fields)
@@ -372,6 +446,8 @@ class WritingAdviceTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 'advice_evidence_links')
         self.assertEqual(caught.exception.status, 502)
         self.assertNotIn('private model output', caught.exception.message)
+        self.assertNotIn('预览', caught.exception.message)
+        self.assertIn('重新生成', caught.exception.message)
         network.assert_called_once()
 
     def test_generate_distinguishes_model_timeout_and_keeps_the_original_token_from_replaying(self):

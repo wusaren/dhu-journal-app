@@ -28,11 +28,12 @@ const placed = { ...result, advice: { ...advice, outline: [{ ...advice.outline[0
 assert.equal(ui.placementTitle(placed, [1,1,1]), '消息推送流程')
 assert(ui.writingAdviceMarkdown(placed).includes('消息推送：1.1.1 消息推送流程'))
 assert(ui.writingAdviceMarkdown(placed).includes('需核对位置：园区布点记录'))
-assert(!ui.writingAdviceMarkdown(result).includes('已完成工作的章节安排'))
+assert(!ui.writingAdviceMarkdown(result).includes('研究内容的章节安排'))
 assert.equal(ui.adviceHasCitations(result), true)
 const markdown = ui.writingAdviceMarkdown(result)
-assert(markdown.includes('## 原文摘录')); assert(markdown.includes('模型建议；参考线索：E1（不是原文证实）'))
-assert(markdown.includes('成果形式：应用为主')); assert(markdown.includes('来源文件 SHA-256：' + sourceRow.sha256))
+assert(!markdown.includes('## 原文摘录') && !markdown.includes('资料片段快照'))
+assert(markdown.includes('引用原文：人工论文 · 摘要 [' + id + ']'))
+assert(markdown.includes('成果形式：应用为主'))
 assert(markdown.includes('```text\n' + excerpt + '\n```'))
 assert.equal(JSON.stringify(result), original, 'Export must not mutate the saved snapshot')
 const legacyAdvice = { summary: '旧版人工建议', outline: [{ title: '旧章节', points: ['旧要点'], citation_ids: [id] }], suggestions: [], questions: [] }
@@ -43,7 +44,7 @@ assert(legacyMarkdown.includes('旧要点')); assert(legacyMarkdown.includes('['
 assert.equal(ui.adviceHasCitations(legacy), true)
 const empty = { ...result, advice: { ...advice, evidence: [], outline: [], suggestions: [] } }
 assert.equal(ui.adviceHasCitations(empty), false)
-assert(ui.writingAdviceMarkdown(empty).includes('本次未选取可核对的原文摘录'))
+assert(!ui.writingAdviceMarkdown(empty).includes('## 原文摘录'))
 const markup = '```\n![external](https://example.invalid/image)\n<script>test</script>\n```'
 const withMarkup = { ...result, advice: { ...advice, evidence: [{ id: 'E1', citation_id: id, quote: markup }] } }
 assert(ui.writingAdviceMarkdown(withMarkup).includes('````text\n' + markup + '\n````'))
@@ -54,16 +55,32 @@ const reviewed = { ...empty, sources: [], reviewed_reference: { status: 'borrow'
   ] } }
 const reviewedMarkdown = ui.writingAdviceMarkdown(reviewed)
 assert(reviewedMarkdown.includes('仅可借鉴：本地人工参考论文'))
-assert(reviewedMarkdown.includes('验证条件：未核实'))
-assert(reviewedMarkdown.includes('命中词：预约平台'))
-assert(reviewedMarkdown.includes('未发给生成建议的模型'))
+assert(!reviewedMarkdown.includes('验证条件：未核实'))
+assert(!reviewedMarkdown.includes('命中词：预约平台'))
+assert(reviewedMarkdown.includes('论文片段仅作本地核对。'))
 assert(!reviewedMarkdown.includes('## 原文摘录'))
+const scaled = ui.writingAdviceMarkdown({ ...placed, advice: { ...placed.advice, questions: ['还有哪些数据待收集？'] },
+  cohort_scale: { samples_per_type: 3, groups: [{ outcome: 'application', pages: [47,90], references: [20,34],
+    example: { pages: 61, total: 26, zh: 3, en: 23 } }] } })
+assert(scaled.indexOf('1.1.1 消息推送流程') < scaled.indexOf('## 篇幅与参考文献'))
+assert(scaled.indexOf('引用原文：') < scaled.indexOf('## 篇幅与参考文献'))
+assert(scaled.includes('同类本科样本：61 页，参考文献 26 篇（中文 3 篇、英文 23 篇）。'))
+assert(!scaled.includes('样本范围'))
+assert(!scaled.includes('还有哪些数据待收集') && !scaled.includes('待确认的问题'))
+const extra = { ...sourceRow, citation_id:'K222222222222', title:'另一篇论文' }
+const multiple = { ...result, sources:[sourceRow,extra], advice:{...advice,evidence:[...advice.evidence,
+  {id:'E2',citation_id:extra.citation_id,quote:'第二篇的摘录。'}]} }
+const lookup = ids => Array.from(ui.linkedWritingPassages(multiple,{citation_ids:[],evidence_ids:ids}), x=>x.text)
+assert.deepEqual(lookup(['E2','unknown','E1','E2']), ['第二篇的摘录。',excerpt])
+assert.deepEqual(lookup([]), [])
+assert(!ui.writingAdviceMarkdown(multiple).includes('第二篇的摘录。'), 'Unlinked material must not be exported')
+assert.equal(ui.linkedWritingPassages(legacy,legacyAdvice.outline[0])[0].text,excerpt)
 
 const reference = reviewed.reviewed_reference
 const personalized = ui.writingAdviceMarkdown({ ...empty, automatic_references: { status: 'borrow', papers: [{
   ...reference, work_sections: [{ aspect: '系统实现', title: '3.2 模块实现', location: '第22页第1行', citation_id: id }]
 }] } })
-assert(personalized.includes('已完成工作：系统实现 → 3.2 模块实现（第22页第1行）'))
+assert(personalized.includes('研究内容：系统实现 → 3.2 模块实现（第22页第1行）'))
 assert(personalized.includes(ui.workReadingNote('系统实现')))
 const papers = [
   { ...reference, resource_id: 'first', advice_token: 'only-for-first' },

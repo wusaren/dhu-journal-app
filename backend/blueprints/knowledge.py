@@ -137,6 +137,9 @@ def download_resource(resource_id):
     try:
         expected = expected_version()
         file_type = request.args.get('file_type')
+        display = request.args.get('display', 'attachment')
+        if display not in ('attachment', 'inline'):
+            raise ValueError('不支持该原件打开方式。')
         if file_type not in (None, 'PDF'):
             raise ValueError('不支持该附件格式。')
     except ValueError as exc:
@@ -148,8 +151,10 @@ def download_resource(resource_id):
             if row.get('downloadable') is False:
                 raise PermissionError('该论文仅供系统内检索和查看摘录，不能下载原件。')
             check_version(row, expected)
-            response = send_file(path, as_attachment=True, download_name=row['filename'], mimetype='application/pdf')
+            response = send_file(path, as_attachment=display != 'inline', download_name=row['filename'], mimetype='application/pdf')
         elif resource_id in BUILTINS:
+            if display == 'inline':
+                return jsonify(success=False, message='只有 PDF 原件支持全文预览。'), 415
             row = builtin_resource(resource_id)
             check_version(row, expected)
             response = send_file(BytesIO(row['_content']), as_attachment=True, download_name=row['filename'], mimetype='application/json')
@@ -169,10 +174,15 @@ def download_resource(resource_id):
             else:
                 row = store.get(current_user.id, resource_id)
                 path = store.safe_path(row)
+            if row.get('downloadable') is False:
+                raise PermissionError('该论文仅开放章节与摘录，不提供全文原件。')
             check_version(row, expected)
             if expected is not None and file_hash(path) != expected:
                 raise SourceVersionChanged('资料原件与收录版本不一致，请重新核对资料。')
-            response = send_file(path, as_attachment=True, download_name=row['filename'])
+            if display == 'inline' and path.suffix.lower() != '.pdf':
+                return jsonify(success=False, message='只有 PDF 原件支持全文预览。'), 415
+            response = send_file(path, as_attachment=display != 'inline', download_name=row['filename'],
+                                 mimetype='application/pdf' if display == 'inline' else None)
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Cache-Control'] = 'private, no-store'
         return response

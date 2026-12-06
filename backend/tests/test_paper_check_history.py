@@ -153,10 +153,14 @@ class PaperCheckHistoryTests(unittest.TestCase):
         file_id = save_word_file(FileStorage(BytesIO(paper_docx()), filename='check.docx'), owner='offline-user-1').id
         args = {'kind': 'selection', 'checks': ['numeric', 'structure', 'format'], 'file_id': file_id,
                 'numeric_language': 'zh'}
-        with patch('blueprints.paper_checks.run_numeric', return_value={'success': False, 'message': '缺少结果章节'}) as numeric:
+        # Pin the reference assessment: installed thesis collections vary across machines.
+        with patch('services.document_check_tools.run_numeric', return_value={'success': False, 'message': '缺少结果章节'}) as numeric, \
+             patch('services.paper_structure_check.assess_knowledge', return_value={
+                 'state': 'review', 'references': [], 'findings': [{'message': '人工依据：核对章节顺序'}]}):
             saved = self.submit('four-types-partial', **args).json['data']
             self.assertEqual(saved['requestedKinds'], ['format', 'numeric', 'structure'])
-            self.assertEqual([part['record']['status'] for part in saved['checks']], ['completed', 'failed', 'completed'])
+            self.assertEqual([part['record']['status'] for part in saved['checks']], ['completed', 'failed', 'partial'])
+            self.assertEqual(saved['checks'][2]['result']['data']['knowledge_structure']['state'], 'review')
             self.assertEqual(saved['checks'][2]['result']['data']['state'], 'needs_review')
             self.assertEqual(saved['checks'][2]['result']['data']['reasonableness']['state'], 'no_obvious_issue')
             self.assertEqual(saved['status'], 'partial')
@@ -173,6 +177,289 @@ class PaperCheckHistoryTests(unittest.TestCase):
         self.assertFalse(foreign['result']['success'])
         self.assertNotIn('data', foreign['result'])
 
+    def test_agent_document_tools_share_history_and_verify_upload_owner(self):
+        from agent.dynamic_access import issue_tool_grant
+        from tests.test_numeric_document import paper_docx
+        record = save_word_file(FileStorage(BytesIO(paper_docx()), filename='check.docx'), owner='offline-user-1')
+        store = AgentTaskStore()
+        def call(owner, action, request_id):
+            task, _ = store.claim_request(owner, request_id, request_id)
+            store.bind_file(task, owner, {'file_id': record.id, 'title': 'check'})
+            grant = issue_tool_grant(owner, 'student', [record.id], task, check_actions=[action],
+                                     plan_context={'goal': action})
+            result = self.client.post('/api/agent/internal/dynamic-tool', json={'action': action, 'file_id': record.id,
+                'requested_checks': [action], 'format_profile': 'master_thesis', 'grant': grant},
+                headers={'X-Agent-Internal-Token': os.getenv('AGENT_INTERNAL_TOKEN', 'dev-agent-internal-token')})
+            self.assertEqual(result.status_code, 200)
+            return task, result.json
+        with patch('services.paper_structure_check.assess_knowledge', return_value={
+                'state': 'insufficient', 'references': [], 'findings': [], 'message': '无可比较论文'}):
+            task, result = call(1, 'structure_check', 'agent-structure')
+            self.assertTrue(result['success'], result)
+            self.assertEqual(result['data']['knowledge_structure']['state'], 'insufficient')
+            self.assertEqual(self.client.get(f'/api/paper-checks/runs/{task}-{record.id}-structure/report').status_code, 200)
+        _, denied = call(2, 'structure_check', 'agent-other-owner')
+        self.assertFalse(denied['success'])
+        with patch('services.document_check_tools.run_numeric', return_value={'success': True, 'comparison': {'summary': {'matched': 0}}}) as detector:
+            _, numeric = call(1, 'numeric_check', 'agent-numeric')
+            self.assertTrue(numeric['success'], numeric)
+            self.assertIs(detector.call_args.args[0]['useLLM'], False)
+
+    @unittest.skipUnless(os.getenv('RUN_LOCAL_NUMERIC_TABLE') == '1', 'opt-in installed local PaddleNLP')
+    def test_numeric_table_live_reloads_precise_cell_from_history(self):
+        from scripts.build_caption_duration_demo import build
+        sample = self.root / 'numeric-table.docx'
+        build(sample, table_comparison=True)
+        with sample.open('rb') as f:
+            record = save_word_file(FileStorage(f, filename=sample.name), owner='offline-user-1')
+        reply = self.submit('numeric-table-live', kind='numeric', numeric_language='zh', file_id=record.id, modules=[])
+        self.assertEqual(reply.status_code, 200)
+        run = reply.json['data']['record']
+        self.assertEqual((run['total'], run['passed'], run['failed'], run['status']), (4, 3, 1, 'completed'))
+        self.client = self.app.test_client(); self.client.get('/offline-login/1')
+        saved = self.client.get('/api/paper-checks/runs/' + run['id']).json['data']['result']['data']
+        row = saved['table_comparison']['findings'][1]
+        self.assertEqual((row['table'], row['row'], row['column'], row['diff'], row['diff_unit']), (1, 3, 2, 30, 'ms'))
+        self.client.get('/offline-login/2')
+        self.assertEqual(self.client.get('/api/paper-checks/runs/' + run['id']).status_code, 404)
+
+    @unittest.skipUnless(os.getenv('RUN_LOCAL_NUMERIC_TABLE') == '1', 'opt-in installed local PaddleNLP')
+    def test_multi_metric_live_upload_history_and_account_scope(self):
+        from scripts.build_multi_metric_demo import build
+        sample = self.root / 'matrix.docx'
+        build(sample)
+        with sample.open('rb') as f:
+            record = save_word_file(FileStorage(f, filename=sample.name), owner='offline-user-1')
+        reply = self.submit('numeric-matrix-live', kind='numeric', numeric_language='zh', file_id=record.id, modules=[])
+        self.assertEqual(reply.status_code, 200)
+        run = reply.json['data']['record']
+        self.client = self.app.test_client()
+        self.client.get('/offline-login/1')
+        saved = self.client.get('/api/paper-checks/runs/' + run['id']).json['data']['result']['data']
+        self.assertFalse(saved['llm']['used'])
+        table = saved['table_comparison']
+        self.assertEqual((table['summary']['matched'], table['summary']['exact_match'], table['notices']), (6,5,[]))
+        wrong, = [r for r in table['findings'] if r['status'] == 'numeric_mismatch']
+        self.assertEqual((wrong['group'],wrong['header'],wrong['table'],wrong['row'],wrong['column'],
+                          wrong['abstract_value'],wrong['cell'],wrong['diff'],wrong['diff_unit']),
+                         ('改进模型','召回率（%）',1,3,3,'92%','94',2,'个百分点'))
+        self.assertEqual((run['total'], run['passed'], run['failed'], run['status']), (9,8,1,'completed'))
+        self.client.get('/offline-login/2')
+        self.assertEqual(self.client.get('/api/paper-checks/runs/' + run['id']).status_code, 404)
+
+    @unittest.skipUnless(os.getenv('RUN_LOCAL_NUMERIC_TABLE') == '1', 'opt-in installed local PaddleNLP')
+    def test_dataset_and_gain_reviews_round_trip(self):
+        from scripts.build_multi_metric_demo import build_conditioned
+        sample = self.root / 'dataset.docx'
+        build_conditioned(sample)
+        with sample.open('rb') as stream:
+            record = save_word_file(FileStorage(stream, filename=sample.name), owner='offline-user-1')
+        reply = self.submit('numeric-dataset-live', kind='numeric', numeric_language='zh', file_id=record.id, modules=[])
+        self.assertEqual(reply.status_code, 200)
+        run = reply.json['data']['record']
+        self.assertEqual(run['status'], 'partial')
+        self.client = self.app.test_client()
+        self.client.get('/offline-login/1')
+        data = self.client.get('/api/paper-checks/runs/' + run['id']).json['data']['result']['data']
+        self.assertFalse(data['llm']['used'])
+        result = data['table_comparison']
+        self.assertEqual((result['summary']['matched'], result['summary']['exact_match'], result['summary']['numeric_mismatch']), (4,2,2))
+        cells = {(r['row'],r['column']):r for r in result['findings']}
+        self.assertEqual((cells[3,3]['dataset'], cells[3,3]['diff']), ('测试集乙',-4))
+        self.assertEqual((cells[2,5]['change_basis'], cells[2,5]['diff']), ('relative',0))
+        self.assertEqual((cells[2,6]['change_basis'], cells[2,6]['diff']), ('points',-1))
+        note, = result['notices']
+        self.assertIn('未说明数据集', note)
+        self.assertIn('第2行第4列', note)
+        self.assertIn('第3行第4列', note)
+
+    @unittest.skipUnless(os.getenv('RUN_LOCAL_NUMERIC_TABLE') == '1', 'opt-in installed local PaddleNLP')
+    def test_derived_baseline_evidence_survives_history_reload(self):
+        from scripts.build_multi_metric_demo import build_baseline
+        sample = self.root / 'baseline.docx'
+        build_baseline(sample)
+        with sample.open('rb') as stream:
+            record = save_word_file(FileStorage(stream, filename=sample.name), owner='offline-user-1')
+        reply = self.submit('numeric-baseline-live', kind='numeric', numeric_language='zh', file_id=record.id, modules=[])
+        self.assertEqual(reply.status_code, 200)
+        run = reply.json['data']['record']
+        self.assertEqual((run['status'],run['total'],run['passed'],run['failed']), ('partial',3,2,1))
+        self.client = self.app.test_client()
+        self.client.get('/offline-login/1')
+        data = self.client.get('/api/paper-checks/runs/' + run['id']).json['data']['result']['data']
+        self.assertFalse(data['llm']['used'])
+        table = data['table_comparison']
+        self.assertEqual(len(table['notices']), 1)
+        self.assertIn('未说明数据集', table['notices'][0])
+        a,b,c = table['findings']
+        self.assertEqual((a['status'], b['diff'], c['baseline_comparison']['derived']), ('exact_match', -1, 20))
+        self.assertEqual((b['row'],b['cell'],b['baseline_comparison']['row'],b['baseline_comparison']['cell']),
+                         (3,'84',2,'80'))
+        self.assertEqual(b['baseline_comparison']['formula'], '84 − 80 = 4 个百分点')
+
+    @unittest.skipUnless(os.getenv('RUN_LOCAL_NUMERIC_TABLE') == '1', 'opt-in installed local PaddleNLP')
+    def test_two_metrics_in_one_cell_live_preserve_both_in_history(self):
+        from docx import Document
+        doc=Document()
+        doc.add_heading('摘要',1)
+        doc.add_paragraph('实验结果表明，GRU优于CNN，最终模型在测试集上的准确率为85%，宏平均F1值达到0.91。')
+        doc.add_paragraph('关键词：测试；分类')
+        doc.add_heading('2 实验结果',1)
+        doc.add_paragraph('本文最终确定的GRU模型在测试集上取得较好结果。')
+        doc.add_paragraph('续表 2-3 测试记录')
+        grid=[['编号','测试内容','测试依据'],['C-1','检查CNN模型测试结果','准确率85%，Macro-F1为0.91'],
+              ['C-2','检查GRU模型测试结果','Macro-F1 为 0.87，准确率85%']]
+        table=doc.add_table(rows=len(grid),cols=3)
+        for row,values in zip(table.rows,grid):
+            for cell,v in zip(row.cells,values):
+                cell.text=v
+        doc.add_heading('3 结论',1)
+        doc.add_paragraph('实验完成。')
+        path=self.root/'compound.docx'
+        doc.save(path)
+        with path.open('rb') as stream:
+            record=save_word_file(FileStorage(stream,filename=path.name),owner='offline-user-1')
+        resp=self.submit('compound-metrics',kind='numeric',numeric_language='zh',file_id=record.id,modules=[])
+        self.assertEqual(resp.status_code,200)
+        run=resp.json['data']['record']
+        self.assertEqual((run['total'],run['passed'],run['failed']),(2,1,1))
+        self.client=self.app.test_client()
+        self.client.get('/offline-login/1')
+        out=self.client.get('/api/paper-checks/runs/'+run['id']).json['data']['result']['data']['table_comparison']
+        self.assertEqual([(f['row'],f['column'],f['diff']) for f in out['findings']],[(3,3,0),(3,3,-0.04)])
+        a,b=[f['cell_metric'] for f in out['findings']]
+        self.assertEqual((a['record'],b['caption'],b['text'][b['start']:b['end']]),('C-2','续表 2-3 测试记录','Macro-F1 为 0.87'))
+
+    @unittest.skipUnless(os.getenv('RUN_LOCAL_NUMERIC_TABLE') == '1', 'opt-in installed local PaddleNLP')
+    def test_parallel_tasks_live_keep_shared_unit_and_cell_provenance(self):
+        from docx import Document
+        doc = Document()
+        doc.add_heading('摘要',1)
+        doc.add_paragraph('最终模型在甲识别、乙识别两个子任务上的准确率分别为85%和71%，较基线模型分别提高8和10个百分点。')
+        doc.add_paragraph('关键词：子任务；分类')
+        doc.add_heading('2 实验结果',1)
+        doc.add_paragraph('递进式改进如表2-1所示。')
+        doc.add_paragraph('表2-1 各阶段性能对比')
+        grid=[['模型','乙准确率','甲准确率'],['基线','0.6100','0.8000'],
+              ['+采样','0.6300','0.8200'],['+编码','0.7100','0.8500']]
+        table=doc.add_table(rows=4,cols=3)
+        for row,values in zip(table.rows,grid):
+            for cell,v in zip(row.cells,values):
+                cell.text=v
+        doc.add_paragraph('采样模块引入后，甲识别准确率从0.8000上升到0.8200，提高2个百分点；乙识别从0.6100上升到0.6300，提高2个百分点。编码引入后，完成测试。')
+        doc.add_heading('3 结论',1)
+        doc.add_paragraph('实验结束。')
+        path=self.root/'subtasks.docx'
+        doc.save(path)
+        with path.open('rb') as stream:
+            record=save_word_file(FileStorage(stream,filename=path.name),owner='offline-user-1')
+        resp=self.submit('parallel-matrix',kind='numeric',numeric_language='zh',file_id=record.id,modules=[])
+        self.assertEqual(resp.status_code,200)
+        run=resp.json['data']['record']
+        result=self.client.get('/api/paper-checks/runs/'+run['id']).json['data']['result']['data']
+        fs=result['table_comparison']['findings']
+        self.assertEqual([(f['row'],f['column'],f['diff']) for f in fs],[(4,3,0),(4,3,-3),(4,2,0),(4,2,0)])
+        self.assertEqual(fs[1]['inherited_unit'],'个百分点')
+        self.assertIn('甲识别准确率从',fs[1]['subtask_evidence'])
+
+    @unittest.skipUnless(os.getenv('RUN_LOCAL_NUMERIC_TABLE') == '1', 'opt-in installed local PaddleNLP')
+    def test_model_configuration_and_inferred_scale_survive_history_reload(self):
+        from docx import Document
+        doc = Document()
+        doc.add_heading('摘要', 1)
+        doc.add_paragraph('最终模型的准确率达到90%，较原始模型提升20个百分点。')
+        doc.add_paragraph('关键词：模型；对比')
+        doc.add_heading('1 方法', 1)
+        doc.add_paragraph('采用原始及改进两种模型。')
+        doc.add_heading('2 实验结果', 1)
+        grid = [['预处理','准确率','模型'], ['无','0.7500','网络甲'], ['滤波','0.9000','改进网络甲']]
+        table = doc.add_table(rows=len(grid), cols=len(grid[0]))
+        for row, values in zip(table.rows, grid):
+            for cell, value in zip(row.cells, values):
+                cell.text = value
+        doc.add_heading('3 结论', 1)
+        doc.add_paragraph('完成实验。')
+        sample = self.root / 'configuration.docx'
+        doc.save(sample)
+        with sample.open('rb') as stream:
+            record = save_word_file(FileStorage(stream, filename=sample.name), owner='offline-user-1')
+        reply = self.submit('numeric-config-live', kind='numeric', numeric_language='zh', file_id=record.id, modules=[])
+        self.assertEqual(reply.status_code, 200)
+        run = reply.json['data']['record']
+        self.assertEqual(run['failed'], 1)
+        self.client = self.app.test_client()
+        self.client.get('/offline-login/1')
+        data = self.client.get('/api/paper-checks/runs/' + run['id']).json['data']['result']['data']
+        row, = data['table_comparison']['findings']
+        b = row['baseline_comparison']
+        self.assertEqual((row['status'],row['row'],row['column'],b['row'],b['column'],b['derived'],row['diff']),
+                         ('numeric_mismatch',3,2,2,2,15,-5))
+        self.assertIn('乘 100', b['scale_note'])
+        self.assertEqual((row['configuration'][0]['value'], b['configuration'][0]['value']), ('滤波','无'))
+
+    @unittest.skipUnless(os.getenv('RUN_LOCAL_NUMERIC_TABLE') == '1', 'opt-in installed local PaddleNLP')
+    def test_conclusion_discrepancy_reloads_with_its_own_evidence(self):
+        from docx import Document
+        from scripts.build_multi_metric_demo import build_baseline
+        sample = self.root / 'baseline-conclusion.docx'
+        build_baseline(sample)
+        doc = Document(sample)
+        abstract = '在测试集甲上，改进模型的准确率比基线模型提高了4个百分点。'
+        next(p for p in doc.paragraphs if p.text.startswith('在测试集甲上')).text = abstract
+        wrong = abstract.replace('4个百分点', '5个百分点')
+        doc.add_paragraph(wrong)
+        doc.add_heading('未来展望', 2)
+        doc.add_paragraph(abstract.replace('4个百分点', '10个百分点'))
+        doc.save(sample)
+        with sample.open('rb') as stream:
+            record = save_word_file(FileStorage(stream, filename=sample.name), owner='offline-user-1')
+        reply = self.submit('numeric-conclusion-live', kind='numeric', numeric_language='zh', file_id=record.id, modules=[])
+        self.assertEqual(reply.status_code, 200)
+        run = reply.json['data']['record']
+        self.assertEqual((run['total'], run['passed'], run['failed'], run['status']), (2,1,1,'completed'))
+        self.client = self.app.test_client()
+        self.client.get('/offline-login/1')
+        data = self.client.get('/api/paper-checks/runs/' + run['id']).json['data']['result']['data']
+        table = data['table_comparison']
+        self.assertEqual((table['conclusion_scope']['matched'], table['notices']), (1, []))
+        a,b = table['findings']
+        self.assertEqual((a['abstract_evidence'], a['diff'], b['diff']), (abstract,0,-1))
+        origin = b['claim_source']
+        self.assertEqual((origin['heading'],origin['line'],origin['evidence']), ('结论',2,wrong))
+        self.assertEqual((b['row'], b['baseline_comparison']['row'], b['baseline_comparison']['formula']),
+                         (3, 2, '84 − 80 = 4 个百分点'))
+
+    @unittest.skipUnless(os.getenv('RUN_LOCAL_NUMERIC_TABLE') == '1', 'opt-in installed local PaddleNLP')
+    def test_rounded_gain_counts_as_passed_but_is_not_an_exact_match_in_history(self):
+        from docx import Document
+        from scripts.build_multi_metric_demo import build_baseline
+        sample = self.root / 'reported-precision.docx'
+        build_baseline(sample)
+        doc = Document(sample)
+        table = doc.tables[0]
+        table.cell(1,2).text, table.cell(2,2).text = '77', '81'
+        sentence = '在测试集甲上，改进模型的准确率比基线模型相对提高了5.19%。'
+        next(p for p in doc.paragraphs if p.text.startswith('在测试集甲上')).text = sentence
+        doc.add_paragraph(sentence.replace('5.19%', '5.190%'))
+        doc.save(sample)
+        with sample.open('rb') as stream:
+            record = save_word_file(FileStorage(stream, filename=sample.name), owner='offline-user-1')
+        reply = self.submit('numeric-precision-live', kind='numeric', numeric_language='zh', file_id=record.id, modules=[])
+        self.assertEqual(reply.status_code, 200)
+        run = reply.json['data']['record']
+        self.assertEqual((run['total'],run['passed'],run['failed']), (2,1,0))
+        self.client = self.app.test_client()
+        self.client.get('/offline-login/1')
+        detail = self.client.get('/api/paper-checks/runs/' + run['id']).json['data']['result']['data']
+        self.assertFalse(detail['llm']['used'])
+        out = detail['table_comparison']
+        self.assertEqual((out['summary']['exact_match'], out['summary']['rounded_match'], out['summary']['near_mismatch']), (0,1,1))
+        a,b = out['findings']
+        self.assertEqual((a['status'],b['status']), ('rounded_match','near_mismatch'))
+        self.assertEqual(b['claim_source']['value'], '5.190%')
+        self.assertEqual(b['baseline_comparison']['reporting_precision']['rounded_value'], '5.195')
+        self.assertAlmostEqual(a['diff'],b['diff'])
+
     def test_other_account_and_unavailable_advice_are_rejected_before_task_claim(self):
         from services.writing_advice_history import WritingAdviceHistory
         foreign, deleted = self.save_advice(owner=2), self.save_advice()
@@ -184,6 +471,38 @@ class PaperCheckHistoryTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 0)
         with AgentTaskStore()._connect() as connection:
             self.assertEqual(connection.execute('SELECT count(*) FROM agent_requests').fetchone()[0], 0)
+
+    def test_semantic_review_uses_selected_advice_once_and_keeps_verbatim_text(self):
+        from docx import Document
+        from services.structure_semantic_review import advice_outline
+        saved = self.save_advice()
+        doc = Document()
+        for heading, body in [('摘要', '本研究旨在降低运维告警误报率。'), ('第四章 对比实验', '本次只测量了模型预测误差。')]:
+            doc.add_heading(heading, 1)
+            doc.add_paragraph(body)
+        stream = BytesIO()
+        doc.save(stream)
+        stream.seek(0)
+        fid = save_word_file(FileStorage(stream, filename='operations.docx'), owner='offline-user-1').id
+        args = dict(file_id=fid, kind='structure', modules=[], writing_advice_id=saved['id'])
+        row = dict(topic='研究目标', status='gap', reason='在已查实验段中仅定位到预测误差。', evidence=['P2','P4'])
+        with patch('services.structure_semantic_review.core_review', return_value={
+                'arrangement':dict(row, status='uncertain'), 'validation':row}) as model, patch(
+                'services.paper_structure_check.assess_knowledge', return_value={
+                    'state':'insufficient','references':[],'findings':[],'message':'无参照'}):
+            original = self.submit('semantic-rules-only', **args).json['data']
+            self.assertNotIn('semantic_review', original['result']['data'])
+            model.assert_not_called()
+            args['semantic_review'] = True
+            run = self.submit('semantic-with-source', **args).json['data']
+            review = run['result']['data']['semantic_review']
+            self.assertEqual(model.call_args.args[0]['linked_outline'], advice_outline(saved))
+            self.assertTrue(review['linked_advice'])
+            self.assertEqual(review['findings'][1]['evidence'][1]['text'], '本次只测量了模型预测误差。')
+            self.assertTrue(self.submit('semantic-with-source', **args).json['replayed'])
+            with self.client.get(run['record']['reportUrl']) as response:
+                self.assertIn('本次只测量了模型预测误差。', response.data.decode('utf-8-sig'))
+            model.assert_called_once()
 
     def test_structure_findings_are_saved_with_heading_locations(self):
         from docx import Document
@@ -226,7 +545,8 @@ class PaperCheckHistoryTests(unittest.TestCase):
         self.assertIn('论文结构复核报告', report)
         self.assertIn('小节编号与所属上级的编号不一致', report)
         self.assertIn('相关标题：第二章 方法', report)
-        self.assertIn('三、标题与正文匹配', report)
+        sections = [report.index(title) for title in ('一、论文结构', '二、规则检查结果', '三、结构问题与修改建议', '四、相关优秀论文')]
+        self.assertEqual(sections, sorted(sections))
         self.client.get('/offline-login/2')
         self.assertEqual(self.client.get(url).status_code, 404)
 
@@ -256,7 +576,7 @@ class PaperCheckHistoryTests(unittest.TestCase):
             self.assertEqual(download.status_code, 200)
             self.assertNotIn('编号不一致', download.data.decode('utf-8-sig'))
         original_path.unlink()
-        with patch('blueprints.paper_checks.inspect_structure', side_effect=AssertionError('Report must not rerun detection')):
+        with patch('services.document_check_tools.inspect_structure', side_effect=AssertionError('Report must not rerun detection')):
             with self.client.get(first['reportUrl']) as download:
                 self.assertEqual(download.status_code, 200)
                 self.assertEqual(download.data, original_bytes)
@@ -336,6 +656,48 @@ class PaperCheckHistoryTests(unittest.TestCase):
         missing = self.client.get(first['reportUrl'])
         self.assertEqual(missing.status_code, 404)
         self.assertNotIn('run-2', missing.get_data(as_text=True))
+
+    def test_school_clause_snapshot_survives_index_change_and_report_download(self):
+        from agent.knowledge_search import PaperKnowledge
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from scripts.build_figure_rule_cases import build_case
+        if not PaperKnowledge().database.is_file():
+            self.skipTest('school index is not installed')
+        self.detector.stop()
+        build_case(Path(db.session.get(FormatCheckFile, self.file_id).temp_file_path), 'above')
+        with redirect_stdout(StringIO()):
+            response = self.submit(modules=['Figure'])
+        self.assertEqual(response.status_code, 200)
+        first = response.json['data']
+        figure = first['result']['data']['results']['Figure']
+        row = next(v for k, v in figure['checks'].items() if k.startswith('school_caption_'))
+        self.assertIs(row['ok'], False)
+        self.assertEqual(len(figure['details']['school_rule']['sources']), 2)
+        self.app.config['AGENT_KNOWLEDGE_DIR'] = str(self.root / 'absent')
+        self.client = self.app.test_client(); self.client.get('/offline-login/1')
+        saved = self.client.get('/api/paper-checks/runs/' + first['record']['id']).json['data']
+        self.assertEqual(saved['result']['data']['results']['Figure'], figure)
+        report = self.client.get(saved['record']['reportUrl'])
+        try:
+            self.assertIn(figure['details']['school_rule']['sources'][0]['quote'], report.get_data(as_text=True))
+        finally:
+            report.close()
+
+        from zipfile import ZipFile
+        from lxml import etree
+        annotation = self.client.get(saved['record']['annotatedUrl'])
+        try:
+            with ZipFile(BytesIO(annotation.get_data())) as package:
+                comments = etree.fromstring(package.read('word/comments.xml'))
+                document = etree.fromstring(package.read('word/document.xml'))
+                ns = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
+                ids = comments.xpath("//w:comment[contains(., '将图号和图名一起移至该图下方')]/@w:id", namespaces=ns)
+                self.assertEqual(len(ids), 1)
+                text = document.xpath("//w:p[w:commentRangeStart[@w:id=$cid]]//w:t/text()", namespaces=ns, cid=ids[0])
+                self.assertIn('图1-1 各组样本数量', ''.join(text))
+        finally:
+            annotation.close()
 
     def test_idempotent_replay_and_conflicting_payload_never_repeat_detection(self):
         first = self.submit().json

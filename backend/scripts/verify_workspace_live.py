@@ -80,13 +80,33 @@ def main():
     scope.add_argument('--check-recovery-only', action='store_true', help='Reload/response-loss recovery through real requests with artificial detector timing')
     scope.add_argument('--supervision-only', action='store_true', help='Advisor account lookup and read-only student history without linking, plus batch scope UI')
     scope.add_argument('--combined-checks-only', action='store_true', help='Independent student/advisor checks and a combined secretary batch on artificial DOCX')
+    scope.add_argument('--batch-assistant-only', action='store_true', help='Secretary batch preview and explicit UI submission on real isolated routes')
+    scope.add_argument('--batch-result-source', type=Path, help='Read the archived two-paper artificial batch in an isolated copy, without running detectors')
+    scope.add_argument('--single-report-paper', type=Path, help='Two real local checks on one Word document; discuss the first saved reports offline')
+    scope.add_argument('--knowledge-paper-discussion', action='store_true', help='Ask about two existing reference papers using a local copy of the installed index')
     scope.add_argument('--numeric-only', action='store_true', help='Combined and numeric-only degree workspace checks using artificial Word documents')
     args = parser.parse_args()
     prefix = 'supervision_live' if args.supervision_only else 'check_recovery_live' if args.check_recovery_only else 'writing_links_live' if args.writing_links_only else 'student_journey_live' if args.student_journey_only else 'writing_advice_live' if args.writing_advice_only else 'writing_real_matches_live' if args.writing_real_matches_only else 'writing_matches_live' if args.writing_matches_only else 'knowledge_management_live' if args.knowledge_management_only else 'references_live' if args.references_only else 'writing_live' if args.writing_only else 'workspace_live'
     if args.combined_checks_only:
         prefix = 'combined_checks_live'
+    if args.batch_assistant_only:
+        prefix = 'batch_assistant_live'
+        os.environ['AGENT_CORE_URL'] = 'http://127.0.0.1:1'
     if args.numeric_only:
         prefix = 'numeric_workspace_live'
+    if args.knowledge_paper_discussion:
+        prefix = 'knowledge_paper_discussion'
+        os.environ['AGENT_CORE_URL'] = 'http://127.0.0.1:1'
+    if args.single_report_paper:
+        prefix = 'single_report_live'
+        args.single_report_paper = args.single_report_paper.resolve(strict=True)
+        assert args.single_report_paper.suffix.lower() == '.docx'
+        input_hash = hashlib.sha256(args.single_report_paper.read_bytes()).digest()
+        os.environ['AGENT_CORE_URL'] = 'http://127.0.0.1:1'
+    if args.batch_result_source:
+        prefix = 'saved_batch_result_live'
+        args.batch_result_source = args.batch_result_source.resolve(strict=True)
+        os.environ['AGENT_CORE_URL'] = 'http://127.0.0.1:1'
     output = BACKEND / 'temp' / (prefix + ('_20261116_' if args.supervision_only else '_20261115_') + uuid4().hex[:8])
     output.mkdir(parents=True)
     for port in (args.back_port, args.front_port):
@@ -101,7 +121,8 @@ def main():
     from prepare_format_demo import create
     samples = output / 'samples'; samples.mkdir()
     for index, filename in enumerate(('DEMO001_人工作者甲_图书预约.docx', 'DEMO002_人工作者乙_教室预约.docx'), 1):
-        create(samples / filename, index)
+        if not args.batch_result_source and not args.single_report_paper and not args.knowledge_paper_discussion:
+            create(samples / filename, index)
     before = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in samples.iterdir()}
 
     from serve_agent_acceptance import create_app
@@ -116,6 +137,15 @@ def main():
         BATCH_ARTIFACT_ROOT=str(output / 'batches'), FORMAT_CHECK_CONTENT_FOLDER=str(output / 'content_details'),
         WRITING_DRAFT_DB=str(output / 'private_drafts.sqlite3'), WRITING_ATTACHMENT_FOLDER=str(output / 'private_attachments'))
     source_fingerprints = {}
+    if args.knowledge_paper_discussion:
+        import sqlite3
+        from contextlib import closing
+        from services.knowledge_papers import DEFAULT_ROOT
+        source = BACKEND / 'instance/paper_references.sqlite3'
+        target = output / 'paper_references.sqlite3'
+        with closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as src, closing(sqlite3.connect(target)) as dst:
+            src.backup(dst)
+        app.config.update(KNOWLEDGE_PAPER_DIR=str(DEFAULT_ROOT), PAPER_REFERENCE_DB=str(target))
     if args.writing_real_matches_only:
         from agent.knowledge_search import DEFAULT_ROOT as SCHOOL_ROOT
         from services.knowledge_papers import DEFAULT_ROOT as PAPER_ROOT
@@ -265,13 +295,50 @@ def main():
                 time.sleep(delay)
             return real_check(record, profile, modules=modules)
         checks.run_format_check = timed_check
+    if args.batch_result_source:
+        import sqlite3
+        from contextlib import closing
+        source = args.batch_result_source
+        assert source.parent.name.startswith('batch_assistant_live_') and source.name == 'acceptance.sqlite3'
+        source_hash = hashlib.sha256(source.read_bytes()).digest()
+        with closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as src, closing(sqlite3.connect(output / 'acceptance.sqlite3')) as dst:
+            assert src.execute('select count(*) from batch_jobs').fetchone() == (1,)
+            assert src.execute('select original_filename from paper_check_results order by id').fetchall() == [
+                ('DEMO001_人工作者甲_图书预约.docx',), ('DEMO002_人工作者乙_教室预约.docx',)]
+            for table in ('batch_jobs', 'paper_check_results'):
+                data = src.execute('SELECT * FROM ' + table).fetchall()
+                dst.executemany('INSERT INTO ' + table + ' VALUES (' + ','.join('?' for _ in data[0]) + ')', data)
+            dst.execute("UPDATE batch_jobs SET operator_id=(SELECT id FROM users WHERE username='acceptance_secretary')")
+            dst.commit()
+        def saved_rows():
+            with closing(sqlite3.connect((output / 'acceptance.sqlite3').as_uri() + '?mode=ro', uri=True)) as connection:
+                return [connection.execute('SELECT * FROM ' + table + ' ORDER BY id').fetchall() for table in ('batch_jobs', 'paper_check_results')]
+        initial_saved = saved_rows()
+        blocked_starts = []
     os.chdir(output)
     logging.basicConfig(level=logging.WARNING)
     logging.getLogger('werkzeug').setLevel(logging.ERROR)
+    def tool_snapshot():
+        from agent.task_store import AgentTaskStore
+        with AgentTaskStore()._connect() as conn:
+            return [tuple(r) for r in conn.execute('SELECT * FROM agent_tool_runs ORDER BY task_id, action')]
+    before_discussion = []
     @app.before_request
     def prohibit_unrelated_work():
         if request.path == '/api/agent/chat':
-            return jsonify(success=False, message='Model conversations are outside this acceptance run.'), 409
+            workspace = json.loads(request.form.get('page_context', '{}')).get('workspace', {})
+            if args.knowledge_paper_discussion and workspace.get('knowledge_paper'):
+                pass
+            elif args.single_report_paper and workspace.get('report_run'):
+                if not before_discussion:
+                    before_discussion.extend(tool_snapshot())
+            elif not (args.batch_assistant_only or args.batch_result_source) or workspace.get('area') != '批量检测':
+                return jsonify(success=False, message='Model conversations are outside this acceptance run.'), 409
+        if args.knowledge_paper_discussion and request.method not in ('GET','HEAD','OPTIONS') and request.path.startswith(('/api/knowledge','/api/paper-references','/api/paper-checks','/api/operator')):
+            return jsonify(success=False, message='No detector or knowledge modifications allowed'), 409
+        if args.batch_result_source and request.path.startswith('/api/operator/') and request.method not in ('GET','HEAD','OPTIONS'):
+            blocked_starts.append(request.path)
+            return jsonify(success=False, message='This acceptance may only read the saved batch.'), 409
         if request.path == '/api/writing-requirements/advice/generate' and not args.writing_advice_only:
             return jsonify(success=False, message='Model generation is outside this acceptance run.'), 409
         if args.writing_real_matches_only and request.method not in {'GET', 'HEAD', 'OPTIONS'} and request.path not in {'/api/login', '/api/writing-requirements/matches'}:
@@ -315,6 +382,15 @@ def main():
             script = 'test_supervision_live.cjs' if args.supervision_only else 'test_check_recovery_live.cjs' if args.check_recovery_only else 'test_writing_links_live.cjs' if args.writing_links_only else 'test_student_journey_live.cjs' if args.student_journey_only else 'test_writing_advice_live.cjs' if args.writing_advice_only else 'test_writing_relevance_live.cjs' if args.writing_real_matches_only else 'test_writing_matches_live.cjs' if args.writing_matches_only else 'test_knowledge_management_live.cjs' if args.knowledge_management_only else 'test_references_live.cjs' if args.references_only else 'test_writing_live.cjs' if args.writing_only else 'test_workspace_live.cjs'
             if args.combined_checks_only:
                 script = 'test_combined_checks_live.cjs'
+            if args.batch_assistant_only:
+                script = 'test_batch_assistant_live.cjs'
+            if args.batch_result_source:
+                script = 'test_batch_result_live.cjs'
+            if args.single_report_paper:
+                script = 'test_single_report_live.cjs'
+                env['WORKSPACE_LIVE_PAPER'] = str(args.single_report_paper)
+            if args.knowledge_paper_discussion:
+                script = 'test_knowledge_paper_discussion.cjs'
             if args.numeric_only:
                 script = 'test_degree_numeric_live.cjs'
             result = subprocess.run([node, str(FRONT / 'scripts' / script)], cwd=FRONT, env=env,
@@ -323,6 +399,41 @@ def main():
             if result.returncode:
                 print(result.stderr[-4000:], flush=True)
                 raise RuntimeError('Live browser acceptance failed; artifacts retained at ' + str(output))
+        if args.knowledge_paper_discussion:
+            with app.app_context():
+                assert not tool_snapshot() and FormatCheckFile.query.count() == 0
+            print(json.dumps(dict(passed=True, tested_papers=2, new_checks=0, output=str(output)), ensure_ascii=False))
+            return
+        if args.single_report_paper:
+            with app.app_context():
+                assert len(before_discussion) == 6 and tool_snapshot() == before_discussion
+                assert FormatCheckFile.query.count() == 1
+            assert hashlib.sha256(args.single_report_paper.read_bytes()).digest() == input_hash
+            print(json.dumps(dict(passed=True, paper_count=1, rounds=2, checks=6, added_by_chat=0, output=str(output)), ensure_ascii=False))
+            return
+        if args.batch_result_source:
+            from agent.task_store import AgentTaskStore
+            assert initial_saved == saved_rows() and source_hash == hashlib.sha256(source.read_bytes()).digest()
+            assert not blocked_starts, blocked_starts
+            with app.app_context(), AgentTaskStore()._connect() as connection:
+                assert connection.execute('SELECT count(*) FROM agent_tool_runs').fetchone()[0] == 0
+            print(json.dumps(dict(passed=True, same_saved_results=True, new_checks=0, output=str(output)), ensure_ascii=False))
+            return
+        if args.batch_assistant_only:
+            from models import PaperCheckResult
+            assert before == {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in samples.iterdir()}
+            with app.app_context():
+                job = BatchJob.query.one()
+                assert job.status == 'completed' and job.processed == 2 and job.failed == 0
+                assert {p.original_filename for p in PaperCheckResult.query.all()} == set(before)
+                assert all(p.details_json.get('term_check', {}).get('status') == 'completed' for p in PaperCheckResult.query.all())
+            reports = list((output / 'batches').rglob('*_result.json'))
+            assert len(reports) == 2
+            for report in reports:
+                modules = json.loads(report.read_text(encoding='utf-8'))
+                assert set(modules) == {'Title', 'Figure'} and not any(row.get('error') for row in modules.values())
+            print(json.dumps({'passed': True, 'batch_count': 1, 'processed': 2, 'output': str(output)}, ensure_ascii=False), flush=True)
+            return
         if args.numeric_only:
             with app.app_context():
                 assert FormatCheckFile.query.count() == 2 and BatchJob.query.count() == 0

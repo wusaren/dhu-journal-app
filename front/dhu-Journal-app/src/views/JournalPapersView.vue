@@ -14,11 +14,18 @@ import PaperManagementView from './PaperManagementView.vue'
 import JournalManagementView from './JournalManagementView.vue'
 import EnglishJournalReviewView from './EnglishJournalReviewView.vue'
 import NumericConsistencyView from './NumericConsistencyView.vue'
+import { usePageAssistantSource } from '@/composables/usePageAssistant'
 const route = useRoute(), router = useRouter(), loggedIn = authService.isLoggedIn()
 const tabs = [{ id: 'papers', name: '论文管理', icon: Document }, { id: 'journals', name: '期刊管理与提取', icon: Collection },
   { id: 'english', name: '英文规范性检测', icon: DocumentChecked }, { id: 'numbers', name: '数值一致性', icon: DataAnalysis }]
 const view = computed(() => tabs.some(item => item.id === route.query.view) ? String(route.query.view) : 'papers')
 const select = (value: string) => router.push({ path: '/journal-papers', query: { view: value } })
+usePageAssistantSource(() => ({
+  snapshot: { area: '期刊论文', phase: tabs.find(t => t.id === view.value)!.name, selection: [] },
+  message: view.value === 'english' ? '这里使用英文期刊格式规则，原稿请选择 DOCX。'
+    : view.value === 'numbers' ? '可核对论文中的数值；未找到可比较项不表示结果一致。'
+    : view.value === 'journals' ? '可在此选择期刊、核对 PDF 原件和提取范围。' : '选择论文记录可以查看其来源和已保存的信息。'
+}))
 </script>
 
 <style scoped>

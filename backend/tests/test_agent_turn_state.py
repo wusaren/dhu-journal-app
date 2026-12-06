@@ -388,6 +388,25 @@ class ScopeTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_page_status_turn_keeps_old_task_and_never_calls_a_detector(self):
+        data = payload(pending())
+        data['context']['page_context'] = {'workspace': {
+            'area':'论文检测', 'phase':'待开始', 'selection':['结构合理性'], 'paper':'本地新稿',
+            'paper_state':'local_selected', 'start_available':True}}
+        data['message'] = '我刚选了哪些检测？'
+        state = parse_turn_state({**frame('conversation'), 'workspace_status_query':True}, data['message'], pending())
+        agent = types.SimpleNamespace(card=types.SimpleNamespace(id='workspace-test'), invoke=AsyncMock(), clear_session=AsyncMock())
+        with patch.dict(os.environ, {'DASHSCOPE_API_KEY':'offline-test-key'}), \
+                patch('agent.dynamic_core.build_react_agent', return_value=(agent, [])), \
+                patch('agent.dynamic_core.interpret_turn', new=AsyncMock(return_value=state)):
+            response = await run_dynamic_agent(data, lambda *args: self.fail('unexpected detector call'))
+        self.assertEqual(response['intent'], 'general_chat')
+        self.assertIn('本地新稿', response['answer'])
+        self.assertIn('结构合理性', response['answer'])
+        self.assertIn('无需再向聊天框上传', response['answer'])
+        self.assertEqual(response['pending_task']['requested_checks'], ['format_check'])
+        agent.invoke.assert_not_awaited()
+
     async def execute(self, dispatch, state=None, caller=None):
         captured = []
         data = payload(pending())

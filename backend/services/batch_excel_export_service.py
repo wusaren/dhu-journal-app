@@ -94,6 +94,10 @@ class BatchExcelExportService:
                 headers.extend(['术语检测', '候选术语数', '疑似新术语数', '相似术语对数'])
                 for col in ('L', 'M', 'N', 'O'):
                     ws.column_dimensions[col].width = 17
+            has_structure = any((paper.details_json or {}).get('structure_check') for paper in papers)
+            if has_structure:
+                headers.append('结构合理性检测')
+                ws.column_dimensions[get_column_letter(len(headers))].width = 21
             for col, header in enumerate(headers, 1):
                 cell = ws.cell(row=1, column=col, value=header)
                 cell.font = self.header_font
@@ -204,6 +208,11 @@ class BatchExcelExportService:
                         cell.font, cell.alignment, cell.border = self.cell_font, self.cell_alignment, self.border
                 
                 # 设置数据行高
+                if has_structure:
+                    state = ((paper.details_json or {}).get('structure_check') or {}).get('status')
+                    value = {'completed': '已完成', 'partial': '部分未完成', 'failed': '未完成', 'pending': '待检测'}.get(state, '未选择')
+                    cell = ws.cell(row=row, column=len(headers), value=value)
+                    cell.font, cell.alignment, cell.border = self.cell_font, self.cell_alignment, self.border
                 ws.row_dimensions[row].height = 25
             
             # 添加统计行

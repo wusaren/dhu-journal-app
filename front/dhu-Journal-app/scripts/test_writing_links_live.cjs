@@ -46,14 +46,14 @@ async function main() {
       }
       try {
         await login(page, 'acceptance_student')
-        await page.getByRole('heading', { name: '写作需求', exact: true }).waitFor()
+        await page.getByRole('textbox', { name: '论文题目', exact: true }).waitFor()
         if (width <= 1080 && await page.getByRole('button', { name: '收起助手', exact: true }).isVisible()) await page.getByRole('button', { name: '收起助手', exact: true }).click()
         const draft = (await (await page.request.get(base + '/api/writing-requirements/draft')).json()).data
         const currentFields = { title: '当前独立草稿' + width, discipline: '计算机技术', direction: '不同方向', requirements: '这份当前草稿不应被历史建议覆盖。' }
         assert.equal((await (await page.request.put(base + '/api/writing-requirements/draft', { data: { revision: draft.revision, fields: currentFields } })).json()).success, true)
         await page.reload({ waitUntil: 'networkidle' })
-        await page.getByRole('textbox', { name: '论文题目或研究主题', exact: true }).waitFor()
-        assert.equal(await page.getByRole('textbox', { name: '论文题目或研究主题', exact: true }).inputValue(), currentFields.title)
+        await page.getByRole('textbox', { name: '论文题目', exact: true }).waitFor()
+        assert.equal(await page.getByRole('textbox', { name: '论文题目', exact: true }).inputValue(), currentFields.title)
         await page.getByRole('button', { name: '建议历史', exact: true }).click()
         await history.locator('.history-title').getByText(advice.fields.title, { exact: true }).click()
         await history.getByRole('tab', { name: '关联检测', exact: true }).click()
@@ -96,7 +96,7 @@ async function main() {
         const reportHash = hash(await (await page.request.get(base + row.reportUrl)).body())
         await details.getByRole('button', { name: '查看原建议', exact: true }).click()
         await history.locator('.saved-advice-detail h2').getByText(advice.fields.title, { exact: true }).waitFor()
-        assert.equal(await page.getByRole('textbox', { name: '论文题目或研究主题', exact: true }).inputValue(), currentFields.title)
+        assert.equal(await page.getByRole('textbox', { name: '论文题目', exact: true }).inputValue(), currentFields.title)
         await history.getByRole('tab', { name: '关联检测', exact: true }).click()
         await history.getByText('1 条关联检测', { exact: true }).waitFor()
         assert.ok((await history.locator('.advice-checks').innerText()).includes(actualTitle))

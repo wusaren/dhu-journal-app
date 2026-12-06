@@ -7,10 +7,36 @@ import tempfile
 import unittest
 
 from agent.conversations import ConversationStore
-from agent.task_context import build_task_context
+from agent.task_context import build_task_context, detection_page_answer, workspace_snapshot
 
 
 class TaskContextTests(unittest.TestCase):
+    def test_page_answer_is_grounded_in_visible_state_not_a_chat_attachment(self):
+        state = dict(kind='conversation', workspace_status_query=True)
+        view = dict(area='论文检测', paper='原稿', phase='待开始', selection=['结构合理性'],
+                    paper_state='local_selected', start_available=True)
+        def answer(**changes):
+            return detection_page_answer(state, {'workspace': {**view, **changes}})
+        self.assertIn('无需再向聊天框上传', answer())
+        self.assertIn('原稿', answer(paper_state='saved'))
+        self.assertNotIn('点击', answer(phase='检测中', start_available=False))
+        self.assertIn('还没有选择论文', answer(phase='待选论文', paper='', paper_state='none', start_available=False))
+        self.assertIsNone(answer(area='写作指导'))
+        self.assertIsNone(detection_page_answer({**state, 'kind':'check'}, {'workspace':view}))
+        self.assertIsNone(detection_page_answer({**state, 'knowledge_query':True}, {'workspace':view}))
+
+    def test_page_selection_is_bounded_display_data_not_a_task_or_grant(self):
+        raw = {'area': '论文检测', 'phase': '待开始', 'paper': 'A' * 200,
+               'selection': ['结构合理性'] * 20, 'role': 'secretary', 'file_id': 7,
+               'requested_checks': ['structure_check'], 'run': True}
+        view = workspace_snapshot(raw)
+        self.assertEqual(set(view), {'area', 'phase', 'paper', 'selection'})
+        self.assertEqual((len(view['paper']), len(view['selection'])), (120, 12))
+        self.assertIsNone(workspace_snapshot({'area': 'invalid'}))
+        result = build_task_context({'page_context': {'workspace': view}})
+        self.assertIsNone(result['pending_task'])
+        self.assertIsNone(result['task_reference'])
+
     def setUp(self):
         self.pending = {"task_kind": "paper_check", "goal": "Paper A format only",
                         "requested_checks": ["format_check"], "missing_slots": ["file"]}

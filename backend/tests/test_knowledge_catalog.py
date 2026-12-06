@@ -92,6 +92,16 @@ class KnowledgeTests(unittest.TestCase):
                     self.assertEqual(self.client.get(url + '/download').status_code, 404)
                     self.assertEqual(self.client.get(url + '/download?file_type=PDF').status_code, 404)
 
+    def test_browse_orders_undergraduate_before_other_papers_before_paginating(self):
+        with patch('services.knowledge_papers.DEFAULT_ROOT', self.root / 'paper_sources'):
+            catalog = KnowledgeCatalog()
+            base = dict(category='templates', kind='excellent_paper')
+            undergrads = catalog.catalog(1, query='本科', **base)['total']
+            self.assertGreater(undergrads, 1)
+            boundary = catalog.catalog(1, offset=undergrads - 1, limit=2, **base)['items']
+            self.assertEqual([p['paper']['degree'] for p in boundary], ['本科', '硕士'])
+            self.assertEqual(catalog.catalog(1, category='templates', limit=1)['items'][0]['paper']['degree'], '本科')
+
     def test_catalog_semantics_only_fill_empty_paper_search_and_respect_selection(self):
         with patch('services.knowledge_papers.DEFAULT_ROOT', self.root / 'paper_sources'), \
                 patch('services.local_paper_catalog_embeddings.catalog_semantic_matches', return_value=['zh-degree-hitsz-2025-02']) as match:

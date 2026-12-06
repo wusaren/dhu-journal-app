@@ -30,15 +30,15 @@ async function main() {
         await page.getByPlaceholder('请输入用户名', { exact: true }).fill('acceptance_student')
         await page.getByPlaceholder('请输入密码', { exact: true }).fill('acceptance-only-password')
         await page.locator('.login-form').getByRole('button', { name: '登录', exact: true }).click()
-        await page.getByRole('heading', { name: '写作需求', exact: true }).waitFor()
+        await page.getByRole('textbox', { name: '论文题目', exact: true }).waitFor()
         await page.locator('.el-message').waitFor({ state: 'hidden' })
         if (width <= 1080 && await page.getByRole('button', { name: '收起助手', exact: true }).isVisible()) await page.getByRole('button', { name: '收起助手', exact: true }).click()
         const before = (await (await page.request.get(base + '/api/writing-requirements/draft')).json()).data
         const matches = page.getByRole('region', { name: '写作参考资料匹配', exact: true })
-        const title = page.getByRole('textbox', { name: '论文题目或研究主题', exact: true })
+        const title = page.getByRole('textbox', { name: '论文题目', exact: true })
         const discipline = page.getByRole('textbox', { name: '所属专业', exact: true })
         const direction = page.getByRole('textbox', { name: '研究方向', exact: true })
-        const requirements = page.getByRole('textbox', { name: '希望梳理的结构问题', exact: true })
+        const requirements = page.getByRole('textbox', { name: '论文结构问题', exact: true })
         const papers = matches.locator('.match-group').filter({ has: page.getByRole('heading', { name: '相关论文目录', exact: true }) })
         async function match() {
           const response = page.waitForResponse(row => new URL(row.url()).pathname === '/api/writing-requirements/matches')

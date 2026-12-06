@@ -7,6 +7,9 @@ from claim_compare import compare_claims, normalize_claims
 from llm_claim_structurer import result_claims_only, structure_claims_with_llm
 from llm_semantic_matcher import semantic_match_claims_with_llm
 from paper_sections import inspect_paper_sections
+from table_comparison import compare_tables, validate_tables
+from compound_metrics import RADIUS, layout as compound_layout
+from conclusion_levels import supports as conclusion_grid
 
 
 def validate_payload(data):
@@ -20,8 +23,12 @@ def validate_payload(data):
     if "paperText" in data:
         if "textA" in data or "textB" in data:
             raise ValueError("请只提交一篇论文原文。")
+        anchors = None
+        if language == 'zh' and 'wordTables' in data:
+            anchors = [e['anchor'] for e in validate_tables(data['wordTables'])]
         abstract, results, sections = inspect_paper_sections(
-            data["paperText"], language, data.get("chapterOffsets", ()), data.get("headingOffsets", ()))
+            data["paperText"], language, data.get("chapterOffsets", ()), data.get("headingOffsets", ()),
+            table_anchors=anchors)
         return abstract, results, language, data.get("useLLM", False), sections
     for name in ("textA", "textB"):
         if not isinstance(data.get(name), str) or not 1 <= len(data[name].strip()) <= 6000:
@@ -55,7 +62,9 @@ def _local_pairs(a, b):
 
 def compare_texts(data):
     text_a, text_b, language, use_llm, sections = validate_payload(data)
-    extraction = extract_candidates([text_a, text_b], language)
+    extraction = extract_candidates([text_a, text_b] if text_b else [text_a], language)
+    if not text_b:
+        extraction.append({'items': [], 'extractor': '结果章节仅含表格', 'uie_count': 0, 'rule_count': 0})
     raw_a, raw_b = (row["items"] for row in extraction)
     if max(len(raw_a), len(raw_b)) > MAX_CANDIDATES:
         raise ValueError("候选数值过多，请缩短文本后重试。")
@@ -103,7 +112,28 @@ def compare_texts(data):
         allowed_pairs = {(pair["a_index"], pair["b_index"]) for pair in pairs}
     comparison = compare_claims(compare_a, compare_b, semantic_pairs=pairs,
                                 allowed_pairs=allowed_pairs, strict_units=language == "zh")
+    table_output = {}
+    if sections is not None and 'table_windows' in sections:
+        windows = sections.pop('table_windows')
+        text = data['paperText'].replace('\r\n','\n').replace('\r','\n')
+        ctx = {entry['table']: [(title,text[max(left,entry['anchor']-RADIUS):min(right,entry['anchor']+RADIUS)])]
+               for entry in data['wordTables']['entries'] if 'grid' in entry and compound_layout(entry['grid'][0])
+               for left,right,title in windows if left<=entry['anchor']<right}
+        bounds = sections.pop('definition_range',None)
+        if bounds:
+            for entry in data['wordTables']['entries']:
+                anchor = entry['anchor']
+                if (entry['table'] in ctx or not conclusion_grid(entry.get('grid')) or
+                        not any(a<=anchor<b for a,b,_ in windows) or not bounds[0]<=anchor<bounds[1]):
+                    continue
+                breaks = data.get('chapterOffsets',())
+                lo = max([bounds[0],anchor-RADIUS]+[b for b in breaks if b<=anchor])
+                hi = min([bounds[1],anchor+RADIUS]+[b for b in breaks if b>anchor])
+                ctx[entry['table']] = [('结果表附近正文',text[lo:hi])]
+        table_output['table_comparison'] = compare_tables(data['wordTables'], windows, raw_a,
+                                    text_a, sections.pop('conclusion_passages', None),model_context=ctx)
     return {"success": True, "language": language, "mode": mode, "llm": llm,
+            **table_output,
             "scope": "paper_sections" if "paperText" in data else "text_pair",
             **({"sections": sections} if sections is not None else {}),
             "extraction": {side: {key: value for key, value in row.items() if key != "items"}

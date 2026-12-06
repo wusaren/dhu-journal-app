@@ -163,7 +163,7 @@ class DynamicRun:
         if (lookup or {}).get("mode") == "unavailable":
             answer = "历史检测暂时无法查询。未改用最近结果，也未重新检测，请稍后再试。"
         elif options:
-            types = {"format_check": "格式", "term_check": "术语"}
+            types = {"format_check": "格式", "term_check": "术语", "structure_check": "结构", "numeric_check": "数值"}
             labels = [f"- {row['title'] or '论文 #' + str(row['file_id'])} | "
                       f"{datetime.fromtimestamp(row['updated_at']).strftime('%m-%d %H:%M')} | "
                       f"{'、'.join(types[check] for check in row['checks'])} | {history_code(row['run_id'])}"
@@ -198,6 +198,8 @@ class DynamicRun:
         self.apply_history_reference(state, lookup)
 
     def _scope_error(self, action):
+        if action in {'numeric_check', 'structure_check'} and self.active_format_profile == ENGLISH_PROFILE:
+            return '该工具用于学位论文，不会对英文期刊模板执行。'
         if action == 'term_check' and self.active_format_profile == ENGLISH_PROFILE:
             return '本版没有接入英文专用术语检测，不会改用硕士论文术语检测。'
         if not self.turn_state:
@@ -477,7 +479,7 @@ class DynamicRun:
         base = os.getenv("FLASK_AGENT_BASE_URL", "http://127.0.0.1:5000").rstrip("/")
         data = {"action": action, "file_id": file_id, 'format_profile': self.active_format_profile,
                 "grant": self.payload.get("tool_grant", "")}
-        if action in {"format_check", "term_check"} and self.payload.get("record_check_plan") and self.turn_state:
+        if action in get_args(CheckAction) and self.payload.get("record_check_plan") and self.turn_state:
             data["requested_checks"] = self.turn_state["requested_checks"]
         raw = json.dumps(data).encode("utf-8")
         req = urlrequest.Request(base + "/api/agent/internal/dynamic-tool", data=raw, method="POST",
@@ -690,7 +692,7 @@ class DynamicRun:
             intent = 'background_work'
             failed = failed or any(not r.get('success') for r in self.work_observations.values())
         elif self.results:
-            intent = "paper_check" if len(self.results) == 2 else next(iter(self.results))
+            intent = "paper_check" if len(self.results) > 1 else next(iter(self.results))
         elif self.statistics_result is not None:
             intent = "statistics"
         elif any(item["action"] in {"get_last_result", "get_result_details"} for item in self.trace):
@@ -816,6 +818,9 @@ class MissingKnowledgeObservation(MissingResultObservation):
 def compact_observation(result):
     data = result.get("data") or {}
     observation = {"success": bool(result.get("success")), "message": result.get("message", "")}
+    from agent.observations import document_observation
+    if summary := document_observation(data):
+        return {**observation, **summary}
     if "summary" in data:
         for key in ('format_profile', 'format_profile_label', 'warnings', 'incomplete', 'module_errors', 'unavailable_checks',
                     'report_saved', 'annotated_saved', 'annotation_warning'):
@@ -882,7 +887,7 @@ def build_react_agent(run, api_key):
         return run.guidance(topic)
 
     @tool(name="ask_user", description="缺少必要信息时追问并保存待处理任务。缺文件用 file，缺检查类型用 task_type。"
-          "补充文件后类型仍不明也必须调用本工具。requested_checks 仅填 format_check/term_check；检查类型未确定时填空列表。")
+          "补充文件后类型仍不明也必须调用本工具。requested_checks 仅填已明确的单篇检测工具；检查类型未确定时填空列表。")
     def ask_user(question: str, missing_slots: list[MissingSlot], requested_checks: list[CheckAction]) -> dict:
         return run.ask_user(question, missing_slots, requested_checks)
 
@@ -919,6 +924,14 @@ def build_react_agent(run, api_key):
     async def term_check(file_id: int) -> dict:
         return await run.check("term_check", file_id)
 
+    @tool(name="structure_check", description="检查一篇学位论文 DOCX 的章节组织、目录对应关系，并与可用同类论文比较。")
+    async def structure_check(file_id: int) -> dict:
+        return await run.check("structure_check", file_id)
+
+    @tool(name="numeric_check", description="核对中文学位论文 DOCX 的正文、表格中的数值是否一致；没有可比项不表示一致。")
+    async def numeric_check(file_id: int) -> dict:
+        return await run.check("numeric_check", file_id)
+
     @tool(name="statistics", description="查询实际数据库的累计论文检测总数及最近批次；不支持时间筛选，仅向教务秘书开放。")
     async def statistics() -> dict:
         return await run.statistics()
@@ -952,7 +965,8 @@ def build_react_agent(run, api_key):
         return await run.work_tool('cancel_work')
 
     tools = [record_plan, guidance, ask_user, get_last_result, get_result_details, format_rules, search_paper_knowledge, cancel_task]
-    for action, item in [("format_check", format_check), ("term_check", term_check)]:
+    for action, item in [("format_check", format_check), ("term_check", term_check),
+                         ("structure_check", structure_check), ("numeric_check", numeric_check)]:
         if action in run.payload.get("allowed_checks", []):
             tools.append(item)
     if run.payload.get("can_query_statistics"):
@@ -1069,7 +1083,7 @@ def constrain_check_tools(agent, run):
                 permitted = False
             if not permitted:
                 manager.remove(name)
-        for name in ('format_check', 'term_check'):
+        for name in get_args(CheckAction):
             if name not in allowed:
                 manager.remove(name)
         if state.get('kind') != 'batch':
@@ -1117,6 +1131,12 @@ async def run_dynamic_agent(payload, tool_caller=None, detail_caller=None, batch
                 return {"result_type": "answer", "output": answer}
             if run.external_reference:
                 run.bind_history_record(run.external_reference)
+            elif state.get('workspace_status_query'):
+                from agent.task_context import detection_page_answer
+                answer = detection_page_answer(state, run.context.get('page_context'))
+                if answer:
+                    run.trace.append({'action': 'read_page_selection', 'status': 'read_only'})
+                    return {'result_type': 'answer', 'output': answer}
             if state["kind"] == "result_followup" and payload.get("history_lookup_available"):
                 await run.lookup_history(state)
             if run.history_waiting:

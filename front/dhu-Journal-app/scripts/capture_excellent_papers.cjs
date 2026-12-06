@@ -75,7 +75,7 @@ async function main() {
     record('all_ten_original_downloads_pass_sha256_and_previews_make_no_content_claims')
     const selected = listing.items.find(row => row.paper.author === '郑汉垚')
     await catalog.getByRole('button', { name: selected.title, exact: true }).click()
-    let drawer = page.getByRole('dialog', { name: selected.title, exact: true })
+    let drawer = page.getByRole('region', { name: '当前参考论文', exact: true })
     await drawer.getByLabel('论文书目信息').waitFor()
     await drawer.getByText('暂不支持 CAJ 预览', { exact: true }).waitFor()
     await noPersonalSource(drawer)
@@ -93,7 +93,7 @@ async function main() {
       await capture('论文详情_' + width)
       record('thesis_details_responsive_' + width)
     }
-    await drawer.locator('.el-drawer__close-btn').click()
+    await drawer.getByRole('button', {name:'返回资料列表'}).click()
     await page.setViewportSize({ width: 1600, height: 1100 })
     await catalog.getByRole('textbox', { name: '搜索知识库', exact: true }).fill('郑汉垚')
     await catalog.getByRole('button', { name: '搜索资料', exact: true }).click()

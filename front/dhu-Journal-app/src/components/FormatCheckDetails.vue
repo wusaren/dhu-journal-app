@@ -34,19 +34,28 @@
         <section><h4>检测说明 <small>{{ opened.messages.length }} 条</small></h4><ol v-if="opened.messages.length"><li v-for="(message, index) in opened.messages" :key="index">{{ message }}</li></ol><p v-else class="missing-field">{{ emptyMessage(opened.state) }}</p></section>
         <section v-if="opened.actual.length"><h4>实际值</h4><pre v-for="(value, index) in opened.actual" :key="index">{{ value }}</pre></section>
         <section><h4>规则要求</h4><pre v-for="(value, index) in opened.expected" :key="index">{{ value }}</pre><p v-if="!opened.expected.length" class="missing-field">检测器未单独返回规则要求，请结合检测说明核对。</p></section>
+        <section v-if="opened.sources.length"><h4>检测时采用的学校条款</h4>
+          <div v-for="source in opened.sources" :key="source.citation_id" class="rule-source">
+            <strong>{{ source.title }}</strong><small>{{ source.section }} · {{ source.version }}</small>
+            <blockquote>{{ source.quote }}</blockquote>
+            <el-button text type="primary" :icon="Document" @click="citation = source">查看完整条款</el-button>
+          </div>
+        </section>
         <section><h4>修改建议</h4><pre v-for="(value, index) in opened.suggestions" :key="index">{{ value }}</pre><p v-if="!opened.suggestions.length" class="missing-field">本项未单独返回修改建议。</p></section>
         <div v-if="model.templateHash" class="drawer-source">检测时模板快照 <code>{{ model.templateHash }}</code></div>
       </div>
     </el-drawer>
+    <KnowledgeExcerpt v-if="citation" :model-value="true" :citation-id="citation.citation_id" :expected-sha256="citation.sha256" :expected-resource-id="citation.resource_id" @update:model-value="value => { if (!value) citation = null }" />
   </section>
   </el-config-provider>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Refresh, Search, View, Warning } from '@element-plus/icons-vue'
+import { Document, Refresh, Search, View, Warning } from '@element-plus/icons-vue'
+import KnowledgeExcerpt from './KnowledgeExcerpt.vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import { formatRowMatches, type FormatCheckRow, type FormatCheckState, type FormatResultDetails } from '@/api/formatResultUi'
+import { formatRowMatches, type FormatCheckRow, type FormatCheckState, type FormatResultDetails, type FormatRuleSource } from '@/api/formatResultUi'
 
 const props = defineProps<{ model: FormatResultDetails }>()
 type FilterState = FormatCheckState | 'all'
@@ -54,6 +63,7 @@ const stateLabels: Record<FormatCheckState, string> = { passed: '通过', failed
 const states: { id: FilterState; label: string }[] = [{ id: 'all', label: '全部' }, { id: 'failed', label: '未通过' },
   { id: 'passed', label: '通过' }, { id: 'unconfirmed', label: '待核对' }, { id: 'skipped', label: '已跳过' }]
 const moduleId = ref(''), query = ref(''), page = ref(1), opened = ref<FormatCheckRow | null>(null)
+const citation = ref<FormatRuleSource | null>(null)
 const status = ref<FilterState>(props.model.counts.failed ? 'failed' : props.model.counts.unconfirmed ? 'unconfirmed' : 'all')
 const moduleRows = computed(() => props.model.rows.filter(row => (!moduleId.value || row.moduleId === moduleId.value) && formatRowMatches(row, query.value)))
 const statusCount = (value: FilterState) => moduleRows.value.filter(row => value === 'all' || row.state === value).length
@@ -71,6 +81,10 @@ function emptyMessage(value: FormatCheckState) {
 </script>
 
 <style scoped>
+.rule-source + .rule-source { margin-top: 14px; }
+.rule-source strong, .rule-source small { display: block; line-height: 1.6; }
+.rule-source small { color: #626e78; }
+.rule-source blockquote { margin: 6px 0; border-left: 2px solid #75968a; padding-left: 10px; line-height: 1.7; }
 .format-check-details { margin-top: 12px; border-top: 1px solid #e5e9ec; padding-top: 10px; container-type: inline-size; }
 .detail-heading > small { width: 100%; font-size: 11px; color: #af955b; }
 .detail-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }.detail-heading h3 { font-size: 15px; font-weight: 600; margin: 0; }.detail-heading > span { color: #8a949d; font-size: 11px; }.template-source { display: flex; gap: 7px; align-items: center; font-size: 11px; color: #919ba3; margin-bottom: 20px; }.template-source code { color: #738079; background: #f3f6f4; padding: 2px 5px; border-radius: 3px; }

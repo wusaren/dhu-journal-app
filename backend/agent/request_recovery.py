@@ -44,7 +44,7 @@ def complete_check_after_reply_error(result, snapshot, role, active_file, paper_
     if not outcomes or set(outcomes) != checks or any(row.get("success") is not True for row in outcomes.values()):
         return None
     return {**result, "status": "completed", "success": True,
-            "intent": "paper_check" if len(checks) == 2 else next(iter(checks)),
+            "intent": "paper_check" if len(checks) > 1 else next(iter(checks)),
             "answer": "检测已完成，结果已保存。模型未能生成有效说明，下方展示本次检测的原结果，没有重新检测。",
             "tool_result": {**snapshot["file"], **outcomes, "success": True},
             "pending_task": None, "clarification": None, "decision": None, "error_code": None,
@@ -80,7 +80,7 @@ def reconcile_check_request(store, service, owner_id, role, snapshot):
         plan = current["plan"]
         failed = sorted(name for name, value in outcomes.items() if not value["success"])
         incomplete = bool(missing or failed)
-        intent = "paper_check" if len(plan["checks"]) == 2 else plan["checks"][0]
+        intent = "paper_check" if len(plan["checks"]) > 1 else plan["checks"][0]
         if missing:
             answer = ("已保存的结果会保留。原请求已封存，部分检查确认未启动。"
                       "如需完成本次检查，请在论文待办中选择「继续」后发送，仅执行未启动或明确失败的检查。")

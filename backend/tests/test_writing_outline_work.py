@@ -1,6 +1,7 @@
 import unittest
 from copy import deepcopy
 from agent.writing_outline_work import WorkOutlineError, outline_placements, valid_stored_placements, work_plan
+from agent.writing_work_language import research_parts, research_roles
 
 
 def outline(*titles):
@@ -11,6 +12,27 @@ def outline(*titles):
 
 
 class WorkOutlineTests(unittest.TestCase):
+    def test_uncertain_clause_does_not_inherit_completed_status(self):
+        self.assertEqual(list(research_parts('已完成数据采集，是否已完成部署；告警平台已完成。')), [
+            ('done', '已完成数据采集'), ('topics', '是否已完成部署'), ('done', '告警平台已完成')])
+
+    def test_research_content_is_not_implicitly_completed(self):
+        text = '已完成数据采集，正在设计告警平台；计划开展对比实验、消融实验。模型训练。暂不做压力测试。'
+        plan = work_plan(text)
+        self.assertEqual(plan['done'], ['数据采集'])
+        self.assertEqual(set(plan['topics']), {'系统实现','模型训练'})
+        self.assertEqual(set(plan['planned']), {'对比实验','消融实验'})
+        self.assertIn('压力测试',plan['outside'])
+        self.assertIn('消融实验',research_roles(text))
+        self.assertNotIn('部署与测试',research_roles(text))
+        advice = outline('数据采集','告警平台设计','模型训练方案','对比实验方案')
+        mapping = outline_placements(advice,plan)
+        self.assertIn('消融实验',mapping['needs_review'])
+        self.assertTrue(valid_stored_placements(mapping,advice))
+        advice['suggestions'] = [{'text':'本文已完成对比实验。'}]
+        with self.assertRaises(WorkOutlineError):
+            outline_placements(advice,plan)
+
     def test_same_topic_different_completed_work(self):
         algorithm = work_plan('已完成模型训练、基线对比和消融实验。')
         application = work_plan('已完成告警平台的采集、推送和部署测试，未训练新模型。')

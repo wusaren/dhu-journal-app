@@ -299,12 +299,14 @@ class ChinesePaperFormatDetector:
         try:
             template_path = str(self.templates_dir / 'Figure.json')
             Figure_detect = self.modules['Figure']
+            from services.degree_figure_rule import evaluate
             
             result = Figure_detect.check_doc_with_template(
                 docx_path, 
                 template_path,
                 enable_content_check=enable_content_check,
-                skip_checks=skip_checks
+                skip_checks=skip_checks,
+                school_position_check=evaluate
             )
             return result
             
@@ -362,11 +364,13 @@ class ChinesePaperFormatDetector:
         try:
             template_path = str(self.templates_dir / 'Table.json')
             Table_detect = self.modules['Table']
+            from services.degree_table_rule import evaluate
             
             result = Table_detect.check_doc_with_template(
                 docx_path,
                 template_path,
                 skip_checks,
+                school_position_check=evaluate,
                 debug=True,
                 log_file_path=r"C:\\Users\\57189\\dhu-journal-app\\backend\\logs\\app.log"
             )

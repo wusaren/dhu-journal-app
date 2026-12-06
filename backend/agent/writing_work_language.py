@@ -44,3 +44,34 @@ def affirmative_parts(text):
 def completed_roles(text):
     parts = tuple(affirmative_parts(text))
     return [label for label, _, pattern in ROLES if any(pattern.search(part) for part in parts)]
+
+
+PLANNING = re.compile(r'计划|打算|拟(?=[对以做采开进研设建训验构实结完比])|预计|下一步|后续将|准备(?:开展|进行|训练|开发)|将(?:要|会|开展|进行|实现)|待(?:完成|开发|验证)')
+IN_PROGRESS = re.compile(r'正在|进行中|开发中|开展中|目前在')
+EXCLUSION = re.compile(r'并未|暂未|尚未|未(?:曾|做|进行|开展|完成|实现|训练|部署|微调|采集|开发|使用|单独|自行)|'
+                       r'没有|没做|还没|不(?:再|做|涉及|包括|打算|需要|计划|考虑|自行|训练|微调|开发|部署|开展|实施)')
+
+
+def research_parts(text):
+    """Lists inherit an explicit status; an unqualified research topic is not an accomplishment."""
+    for sentence in re.split(r'[。；;！？!?\n]|但(?:是)?|不过|而是', text or ''):
+        status = 'topics'
+        for clause in re.split(r'[,，、]|(?:并且|并)(?=计划|打算|正在|已完成|已实现)', sentence):
+            clause = clause.strip()
+            if not clause:
+                continue
+            if EXCLUSION.search(clause):
+                status = 'outside'
+            elif PLANNING.search(clause):
+                status = 'planned'
+            elif IN_PROGRESS.search(clause) or re.search(r'是否|如果|若|如已|待确认', clause):
+                status = 'topics'
+            elif (re.search(r'已(?:经)?(?:完成|实现|开展|搭建|开发|部署|采集|训练|验证|收集)', clause)
+                  or re.match(r'^(?:(?:我们|本人|我|本项目|本研究|目前)\s*)*(?:(?:完成|实现|开展|搭建|开发|采集|做)了|(?:仅|实际)(?:调用|使用|采用))', clause)):
+                status = 'done'
+            yield status, clause
+
+
+def research_roles(text):
+    parts = tuple(part for state, part in research_parts(text) if state != 'outside')
+    return [label for label, _, pattern in ROLES if any(pattern.search(part) for part in parts)]

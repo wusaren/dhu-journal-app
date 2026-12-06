@@ -14,11 +14,11 @@ from openpyxl import load_workbook
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
-from scripts.link_reference_pdfs import backup_database
+from scripts.link_reference_pdfs import add_download_options, backup_database
 from services.paper_reference_index import PaperReferenceIndex, reference_database_path
 
 
-def intake(roster, archives, cover_reviews=None):
+def intake(roster, archives, cover_reviews=None, *, downloadable=False, authorization_ref=None):
     book = load_workbook(roster, read_only=True, data_only=True)
     try:
         rows = iter(book.active.values)
@@ -60,10 +60,11 @@ def intake(roster, archives, cover_reviews=None):
                     shutil.copyfileobj(source, dest)
                 review = (cover_reviews or {}).get(title)
                 catalog_title = review['title'] if review else title
-                key, changed = store.add_cohort_pdf(path, catalog_title, '20'+year, outcome, cover_review=review)
+                key, changed = store.add_cohort_pdf(path, catalog_title, '20'+year, outcome, cover_review=review,
+                                                    downloadable=downloadable, authorization_ref=authorization_ref)
                 report = store.get(None, key)
                 state = store.states([store.curated_paper(key)])[key]['reference_pdf']
-                if not report['chunks'] or state['downloadable'] or state['model_excerpts']:
+                if not report['chunks'] or state['downloadable'] != downloadable or not state['model_excerpts']:
                     raise RuntimeError('入库核验失败。')
                 results.append(dict(title=catalog_title, id=key, state='added' if changed else 'existing',
                                     chunks=len(report['chunks']), pages=state['page_count'],
@@ -77,13 +78,17 @@ def intake(roster, archives, cover_reviews=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true', required=True)
+    add_download_options(parser, required=True)
+    parser.add_argument('--authorization-ref', help='Reference for the decision to release the originals to signed-in users.')
     parser.add_argument('--roster', type=Path, required=True)
     parser.add_argument('--report', type=Path, required=True)
     parser.add_argument('--cover-reviews', type=Path, help='Local visually verified cover titles, keyed by roster title.')
     parser.add_argument('archives', type=Path, nargs='+')
     args = parser.parse_args()
+    if args.allow_download and not (args.authorization_ref or '').strip():
+        parser.error('--allow-download requires --authorization-ref.')
     with Flask(__name__).app_context():
         reviews = json.loads(args.cover_reviews.read_text(encoding='utf8')) if args.cover_reviews else {}
-        report = intake(args.roster, args.archives, reviews)
+        report = intake(args.roster, args.archives, reviews, downloadable=args.allow_download, authorization_ref=args.authorization_ref)
     args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf8')
     print(report['counts'])

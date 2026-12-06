@@ -81,3 +81,20 @@ assert.equal(ui.checkRecoveryState(selected, firstId), 'settled')
 assert.equal(ui.checkRecoveryState({ ...selected, checks: [saved, numeric] }, firstId), 'pending')
 assert.throws(() => ui.checkRecoveryState({ ...selected, checks: [saved, numeric, term] }, firstId))
 console.log('PASS private minimal bookmarks, independent keys, corrupt/quota handling, request/profile identity and conservative terminal states')
+
+const requests = []
+const http = { post: (url, body) => requests.push({ method: 'POST', url, body }),
+  get: url => requests.push({ method: 'GET', url }) }
+const { paperCheckHistoryService: service } = moduleFor('paperCheckHistoryService', {
+  './axios': { default: http }, './degreeWorkflowUi': workflow,
+})
+for (const [kind, checks, semantic] of [['structure', undefined, true], ['selection', ['structure', 'format'], true],
+  ['selection', ['terms', 'numeric'], false], ['format', undefined, false], ['combined', undefined, false]]) {
+  service.run({ request_id: firstId, file_id: 42, format_profile: 'master_thesis', modules: [], kind, checks })
+  const submitted = requests.pop()
+  assert.equal(submitted.method, 'POST')
+  assert.equal(submitted.body.semantic_review, semantic ? true : undefined)
+}
+service.result('prior-round')
+assert.deepEqual(requests, [{ method: 'GET', url: '/paper-checks/runs/prior-round' }])
+console.log('PASS structure review follows the submitted scope; opening a saved report only reads it')

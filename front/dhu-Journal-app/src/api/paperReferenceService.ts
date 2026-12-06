@@ -17,6 +17,8 @@ export interface PaperWritingGuide {
   resource_id: string; sha256: string; title: string; status: 'ready' | 'catalog_only'
   outcome: { requested: ResearchOutcome; paper: ResearchOutcome; match: 'same' | 'partial' | 'different' | 'unknown'; sources: Pick<PaperChunk, 'citation_id' | 'section'>[] } | null
   sections: { kind: 'method' | 'implementation' | 'evaluation' | 'background'; title: string; location: string; citation_id: string }[]
+  contents?: { number: number; title: string; page?: number; citation_id?: string;
+    sections: { number: string; title: string; page?: number; citation_id?: string }[] }[]
   recommendation?: { subject: string; focus: string; items: { citation_id: string; basis: SectionRecommendationBasis }[] }
 }
 export interface PaperWritingOutline {

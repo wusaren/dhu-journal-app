@@ -1,8 +1,18 @@
 export type FormatCheckState = 'passed' | 'failed' | 'unconfirmed' | 'skipped'
+export interface FormatRuleSource {
+  resource_id: string; sha256: string; citation_id: string; title: string; section: string; version: string; quote: string
+}
+function isRuleSource(value: unknown): value is FormatRuleSource {
+  const s = object(value)
+  return ['resource_id', 'title', 'section', 'version', 'quote'].every(key => typeof s[key] === 'string' && !!s[key])
+    && typeof s.citation_id === 'string' && /^K[a-f0-9]{12}$/.test(s.citation_id)
+    && typeof s.sha256 === 'string' && /^[a-f0-9]{64}$/.test(s.sha256)
+}
 
 export interface FormatCheckRow {
   id: string; moduleId: string; moduleLabel: string; checkId: string; label: string
   state: FormatCheckState; messages: string[]; expected: string[]; actual: string[]; suggestions: string[]
+  sources: FormatRuleSource[]
 }
 export interface FormatModuleResult {
   id: string; label: string; rows: FormatCheckRow[]; summary: string[]; notice: string
@@ -49,10 +59,14 @@ export function normalizeFormatResult(data: unknown, requested: readonly string[
     const returned = Object.prototype.hasOwnProperty.call(results, id)
     const module = object(results[id]), checks = object(module.checks), label = labels.get(id) || id
     const moduleError = module.error === true || (typeof module.error === 'string' && !!module.error.trim())
+    const details = object(module.details)
+    const rules = [object(details.school_rule), object(details.school_caption_typography)]
     const rows = Object.entries(checks).map(([key, value]): FormatCheckRow => {
       const check = object(value)
+      const rule = rules.find(r => typeof r.rule_id === 'string' && r.rule_id === check.rule_id)
       return { id: JSON.stringify([id, key]), moduleId: id, moduleLabel: label, checkId: key,
-        label: checkLabels.get(key) || key.replace(/^\[([^\]]+)\]$/, '$1'),
+        label: messages(check.label)[0] || checkLabels.get(key) || key.replace(/^\[([^\]]+)\]$/, '$1'),
+        sources: Array.isArray(rule?.sources) ? rule.sources.filter(isRuleSource) : [],
         state: moduleError ? 'unconfirmed' : state(check),
         messages: [...messages(check.messages), ...messages(check.error_message), ...messages(typeof check.error === 'string' ? check.error : null)],
         expected: field(check.expected), actual: field(check.actual), suggestions: field(check.suggestion) }

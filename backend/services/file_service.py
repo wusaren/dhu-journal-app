@@ -148,6 +148,7 @@ class FileService:
                 logger.info(f"文件上传记录已创建: file_upload.id={file_upload.id}, 原始文件名={filename}, data_id={data_id}")
                 
                 mineru_timeout_result = None
+                papers_count = 0
 
                 # 如果是PDF文件，解析并提取真实的论文信息
                 if get_file_type(filename) == 'pdf':
@@ -199,10 +200,12 @@ class FileService:
                             import traceback
                             logger.error(f"详细错误: {traceback.format_exc()}")
                     
-                    # 如果MinerU未启用或失败，无法继续解析
-                    if not papers_data:
-                        logger.warning("MinerU未启用或处理失败，无法继续解析")
-                        papers_data = []
+                    if not papers_data and not mineru_timeout_result:
+                        file_upload.upload_status = 'failed'
+                        db.session.commit()
+                        logger.warning("文件ID=%s，本次 PDF 解析得到 0 篇论文", file_upload.id)
+                        return {'success': False, 'status_code': 422,
+                                'message': '文件已上传，但本次未解析出可入库的论文，请检查解析日志。'}
                     
                     logger.info(f"最终PDF解析结果: {len(papers_data) if papers_data else 0} 篇论文")
                     
@@ -443,10 +446,8 @@ class FileService:
                             )
                             db.session.add(paper)
                         
-                        logger.info(f"成功解析出 {len(papers_data)} 篇真实论文")
-                        
-                        # 更新期刊的论文数量
-                        journal.paper_count = Paper.query.filter_by(journal_id=journal.id).count()
+                        papers_count = len(papers_data)
+                        logger.info(f"本次解析出 {papers_count} 篇真实论文")
                     else:
                         logger.warning("PDF解析未返回论文数据")
                 else:
@@ -456,10 +457,7 @@ class FileService:
                 journal.paper_count = Paper.query.filter_by(journal_id=journal.id).count()
                 
                 db.session.commit()
-                logger.info(f"期刊和文件记录已保存到数据库: 期刊ID={journal.id}, 文件ID={file_upload.id}, 论文数量={journal.paper_count}")
-                
-                # 检查是否成功解析出论文
-                papers_count = Paper.query.filter_by(journal_id=journal.id).count()
+                logger.info(f"期刊和文件记录已保存到数据库: 期刊ID={journal.id}, 文件ID={file_upload.id}, 本次论文数={papers_count}, 期刊论文总数={journal.paper_count}")
                 
                 # 构建返回数据
                 # 如果创建了新期刊，直接使用简洁的提示信息
@@ -473,7 +471,7 @@ class FileService:
                     base_message = f"系统已自动创建新期刊：{journal.title} - {journal.issue}"
                     logger.info(f"✓ 提示用户：{base_message}")
                 else:
-                    base_message = '文件上传成功，已解析出论文信息' if papers_count > 0 else '文件上传成功，但未能解析出论文信息，请检查PDF文件格式'
+                    base_message = f'文件上传成功，本次已解析出 {papers_count} 篇论文' if papers_count else '文件上传成功'
                     logger.info(f"未创建新期刊，使用默认消息: {base_message}")
                 
                 # 确保journal不为None
@@ -496,7 +494,7 @@ class FileService:
                 # 添加调试日志，确认响应数据
                 logger.info(f"响应数据 - journalCreated: {response_data.get('journalCreated')}, message: {response_data.get('message', '')[:100]}")
                 
-                if papers_count == 0 or mineru_timeout_result:
+                if mineru_timeout_result:
                     response_data['warning'] = True
                 
                 return {'success': True, 'data': response_data}

@@ -16,6 +16,13 @@ from tests.test_writing_evidence_contract import artificial_payload
 
 
 class WritingAdviceCoreRouteTests(unittest.TestCase):
+    def test_repair_messages_meet_cloud_json_mode_contract(self):
+        from agent.writing_advice_core import CHAPTER_POINT_PROMPT, writing_messages
+        for prompt in (CHAPTER_POINT_PROMPT, '只选择一个参考证据。'):
+            messages = writing_messages(prompt, '{"title":"人工章节"}')
+            self.assertIn('json', messages[0]['content'].lower())
+            self.assertEqual(json.loads(messages[1]['content']), {'title':'人工章节'})
+
     def test_timeout_is_reported_as_safe_gateway_timeout(self):
         from agent_core_service import AgentCoreHandler
 
@@ -62,6 +69,7 @@ class WritingAdviceCoreTests(unittest.IsolatedAsyncioTestCase):
         payload = {'fields': {**guidance_cases()[0]['fields'], 'requirements': ''}, 'sources': [], 'outline_depth': 3}
         advice = fake_model(payload)['advice']
         advice['outline'][-1]['title'] = '实验分析与结果讨论'
+        advice['outline'][-1]['children'] = deepcopy(advice['outline'][0]['children'])
         client = SimpleNamespace(invoke=AsyncMock(return_value=SimpleNamespace(content=json.dumps(advice))))
         with patch.dict(os.environ, {'DASHSCOPE_API_KEY': 'artificial-offline-marker'}), \
                 patch('agent.model_transport.paper_model_configs', return_value=('fake-client', 'fake-config')), \
@@ -131,7 +139,7 @@ class WritingAdviceCoreTests(unittest.IsolatedAsyncioTestCase):
                 client.invoke.return_value = SimpleNamespace(content=json.dumps(advice, ensure_ascii=False))
                 result = await run_writing_advice(payload)
                 sent = client.invoke.call_args.kwargs
-                self.assertEqual(sent['messages'][0], {'role': 'system', 'content': STRUCTURE_SCOPE + '\n' + ADVICE_PROMPT})
+                self.assertEqual(sent['messages'][0], {'role': 'system', 'content': STRUCTURE_SCOPE + '\n' + ADVICE_PROMPT + '\n仅返回符合上述格式的 JSON 对象。'})
                 self.assertIn('不建议新增算法', sent['messages'][0]['content'])
                 self.assertEqual(json.loads(sent['messages'][1]['content']), payload)
                 self.assertIsNone(sent['tools'])
@@ -164,6 +172,33 @@ class WritingAdviceCoreTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await run_writing_advice(wrong)
         client.invoke.assert_awaited_once()
+
+    async def test_reference_directory_with_unlinked_chapters_repairs_only_the_evidence_map(self):
+        payload = {**artificial_payload(), 'require_paper_evidence':True, 'outline_depth':3,
+                   'reference_structures':[dict(title='人工参考',headings=['第一章 绪论','第二章 系统设计'],
+                       notes=['第一章 绪论｜界定问题','第二章 系统设计｜说明模块之间的关系'],truncated=False)]}
+        payload['fields'] = {**payload['fields'], 'completed_work':'以运维监控数据为对象，采用时间序列预测。'}
+        payload['sources'] = [next(s for s in payload['sources'] if s['content_kind']=='paper_reference')]
+        from agent.writing_advice_contract import BODY_SOURCE_SCOPE
+        payload['sources'][0]['scope']=BODY_SOURCE_SCOPE+'人工'
+        draft=fake_model(payload)['advice']
+        draft['evidence']=[]
+        for row in draft['outline']+draft['suggestions']:
+            row['evidence_ids']=[]
+        reply={'chapter':2,'evidence_id':'E1','reason':'先说明功能划分，再展开验证流程。'}
+        client=SimpleNamespace(invoke=AsyncMock(side_effect=[
+            SimpleNamespace(content=json.dumps(draft)),SimpleNamespace(content=json.dumps(reply))]))
+        with patch.dict(os.environ,{'DASHSCOPE_API_KEY':'artificial-offline-marker'}), \
+                patch('agent.model_transport.paper_model_configs',return_value=('client','config')), \
+                patch('openjiuwen.core.foundation.llm.Model',return_value=client):
+            result=await run_writing_advice(payload)
+        self.assertEqual(client.invoke.await_count,2)
+        first,second=[json.loads(x.kwargs['messages'][1]['content']) for x in client.invoke.await_args_list]
+        self.assertNotIn('work_inventory', first)
+        self.assertEqual(first['reference_structures'],payload['reference_structures'])
+        self.assertEqual(set(second),{'chapters','evidence_options'})
+        self.assertEqual(result['advice']['outline'][1]['evidence_ids'],['E1'])
+        self.assertEqual(result['advice']['evidence'][0]['citation_id'],payload['sources'][0]['citation_id'])
 
     async def test_network_failure_does_not_produce_a_fallback_outline_or_retry(self):
         payload = {'fields': guidance_cases()[0]['fields'], 'sources': []}

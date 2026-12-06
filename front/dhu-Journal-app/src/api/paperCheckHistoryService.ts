@@ -51,7 +51,8 @@ export const paperCheckHistoryService = {
   },
   run(input: { request_id: string; file_id: number; kind: PaperCheckKind | 'combined' | 'selection'; checks?: PaperCheckKind[];
     numeric_language?: 'zh' | 'en'; format_profile: string; modules: string[]; writing_advice_id?: string }) {
-    return apiClient.post('/paper-checks/runs', input, {
+    const includesStructure = input.kind === 'structure' || (input.kind === 'selection' && input.checks?.includes('structure'))
+    return apiClient.post('/paper-checks/runs', includesStructure ? { ...input, semantic_review: true } : input, {
       timeout: input.kind === 'numeric' || input.checks?.includes('numeric') ? 350000 : 100000,
       validateStatus: status => statusConfig.validateStatus(status) || [403, 413, 503].includes(status)
     }) as unknown as Promise<CheckEnvelope<SavedCheck>>

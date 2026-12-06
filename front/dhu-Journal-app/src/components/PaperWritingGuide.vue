@@ -1,5 +1,5 @@
 <template>
-  <el-drawer v-model="visible" :title="resumeMode ? '提纲草稿' : '论文写法参考'" size="min(680px, 100vw)" append-to-body>
+  <el-drawer v-model="visible" :title="resumeMode ? '提纲草稿' : (title || '论文写法参考')" size="min(680px, 100vw)" append-to-body>
     <div class="writing-guide" :aria-busy="loading">
       <el-skeleton v-if="loading" :rows="6" animated />
       <div v-else-if="error" class="guide-error" role="alert"><el-alert :title="error" type="warning" :closable="false" /><el-button :icon="Refresh" @click="load">重试</el-button></div>
@@ -10,10 +10,10 @@
         <p v-if="draftError" class="guide-note" role="alert">{{ draftError }}</p>
       </div>
       <template v-else-if="guide">
-        <header class="guide-heading"><h2>{{ guide.title }}</h2></header>
+        <header class="guide-heading"><h2>{{ guide.title }}</h2><slot name="actions" /></header>
         <el-empty v-if="guide.status === 'catalog_only'" description="仅收录书目信息，暂无可核对的正文，不能据此给出写法参考。" />
         <template v-else>
-          <section v-if="guide.outcome" class="guide-band">
+          <section v-if="guide.outcome && !readOnly" class="guide-band">
             <h3>参考判断</h3>
             <dl class="guide-facts">
               <div v-if="activeTarget?.evidence_status"><dt>内容核对</dt><dd><el-tag :type="evidenceCandidateTags[activeTarget.evidence_status]" effect="plain">{{ evidenceCandidateLabels[activeTarget.evidence_status] }}</el-tag></dd></div>
@@ -41,7 +41,8 @@
               <el-button v-if="recommendedSections.length" :icon="Check" :disabled="!newRecommendations.length || outlineBusy || draftBusy" @click="applyRecommendations">选用推荐章节</el-button>
             </template>
           </section>
-          <section class="guide-band">
+          <PaperReadingContents v-if="readOnly" :guide="guide" @source="showExcerpt" />
+          <section v-else class="guide-band">
             <h3>原论文章节</h3>
             <template v-if="sectionGroups.length">
               <div v-for="group in sectionGroups" :key="group.kind" class="guide-section-group">
@@ -63,7 +64,7 @@
             </template>
             <p v-else class="guide-note">未找到可定位到原文的相关章节标题。</p>
           </section>
-          <section v-if="usage" class="guide-band"><h3>借鉴建议</h3><p class="guide-note">{{ usage }}</p></section>
+          <section v-if="usage && !readOnly" class="guide-band"><h3>借鉴建议</h3><p class="guide-note">{{ usage }}</p></section>
           <div v-if="canOutline" class="guide-band">
             <div class="outline-actions"><span>已选 {{ selected.length }}/4 个章节</span><el-button :icon="List" type="primary" :loading="outlineBusy" :disabled="!selected.length || draftBusy" @click="makeOutline">整理本地提纲</el-button></div>
             <el-alert v-if="outlineError" :title="outlineError" type="warning" :closable="false" />
@@ -94,8 +95,9 @@ import { evidenceCandidateLabels, evidenceCandidateTags, outlineSuggestionKey } 
 import { researchOutcomeLabels } from '@/api/writingRequirementsService'
 import KnowledgeExcerpt from './KnowledgeExcerpt.vue'
 import PaperOutlineResult from './PaperOutlineResult.vue'
+import PaperReadingContents from './PaperReadingContents.vue'
 
-const props = defineProps<{ modelValue: boolean; target: WritingGuideTarget | null }>()
+const props = defineProps<{ modelValue: boolean; target: WritingGuideTarget | null; title?: string; readOnly?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 const visible = computed({ get: () => props.modelValue, set: value => emit('update:modelValue', value) })
 const guide = shallowRef<PaperWritingGuide | null>(null), loading = ref(false), error = ref('')
@@ -106,7 +108,7 @@ const activeTarget = shallowRef<WritingGuideTarget | null>(null), resumeMode = r
 const adopted = shallowRef<OutlineSuggestion[]>([]), draftMeta = shallowRef<OutlineDraftMeta | null>(null)
 const draftBusy = ref(false), draftError = ref(''), savedKey = ref('')
 const excludedSuggestions = ref(0)
-const canOutline = computed(() => !!activeTarget.value?.outline_subject?.trim() && activeTarget.value.evidence_status !== 'no_match' && !!guide.value?.sections.length)
+const canOutline = computed(() => !props.readOnly && !!activeTarget.value?.outline_subject?.trim() && activeTarget.value.evidence_status !== 'no_match' && !!guide.value?.sections.length)
 const sectionFocus = ref(''), recommendationBusy = ref(false), recommendationError = ref('')
 const basisLabels: Record<SectionRecommendationBasis, string> = { topic: '正文主题相关', gap_evidence: '说明既有做法的具体限制',
   gap_review: '含局限论述，待核验', metric_calculation: '含可核对的计算依据', metric_definition: '说明指标含义',

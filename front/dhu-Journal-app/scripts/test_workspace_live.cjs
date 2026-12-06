@@ -34,7 +34,7 @@ async function main() {
     await page.getByPlaceholder('请输入用户名', { exact: true }).fill(username)
     await page.getByPlaceholder('请输入密码', { exact: true }).fill('acceptance-only-password')
     await page.locator('.login-form').getByRole('button', { name: '登录', exact: true }).click()
-    await page.getByRole('heading', { name: '写作需求', exact: true }).waitFor()
+    await page.getByRole('textbox', { name: '论文题目', exact: true }).waitFor()
     return { context, page }
   }
   const download = async (page, button, filename) => {
@@ -151,7 +151,7 @@ async function main() {
 
     const secretary = await setup('acceptance_secretary'), batchPage = secretary.page
     await batchPage.getByRole('tab', { name: '教务秘书', exact: true }).click()
-    await batchPage.getByRole('heading', { name: '批量论文检测', exact: true }).waitFor()
+    await batchPage.getByRole('group', { name: '批量检测类型', exact: true }).waitFor()
     const stagedResponse = batchPage.waitForResponse(response => new URL(response.url()).pathname === '/api/operator/batch/upload-and-check')
     await batchPage.locator('.batch-setup input[type=file]:not([webkitdirectory])').setInputFiles(samples)
     const staged = await (await stagedResponse).json()
@@ -187,10 +187,11 @@ async function main() {
     await batchPage.reload({ waitUntil: 'networkidle' })
     await batchPage.locator('.batch-history-table').getByText(`批次 #${batchId}`, { exact: true }).waitFor()
     await batchPage.locator('.batch-history-table').getByRole('button', { name: '查看结果', exact: true }).click()
-    await batchPage.locator('.batch-detail-dialog .batch-results').waitFor()
-    await batchPage.locator('.batch-detail-dialog .el-loading-mask').waitFor({ state: 'hidden' })
+    const savedResult = batchPage.getByRole('region', {name:'打开的批次结果'})
+    await savedResult.locator('.batch-results').waitFor()
+    await savedResult.locator('.el-loading-mask').waitFor({ state: 'hidden' })
     await batchPage.screenshot({ path: path.join(output, 'screenshots/04-batch-history.png'), animations: 'disabled' })
-    await batchPage.keyboard.press('Escape'); await batchPage.locator('.batch-detail-dialog').waitFor({ state: 'hidden' })
+    await savedResult.getByRole('button', {name:'返回批次列表'}).click(); await savedResult.waitFor({state:'hidden'})
     const studentBatchRead = await page.request.get(base + '/api/operator/batch/jobs')
     const studentCanReadBatches = studentBatchRead.status() === 200
     assert.ok([200, 403].includes(studentBatchRead.status()))
@@ -215,7 +216,7 @@ async function main() {
       await teacherPage.locator('.history-table').getByText('人工导师个人检测稿', { exact: true }).waitFor()
       await teacherPage.screenshot({ path: path.join(output, `screenshots/supervisor-history-${width}.png`), animations: 'disabled' })
       await batchPage.locator('.batch-history-table').getByRole('button', { name: '查看结果', exact: true }).click()
-      const batchModal = batchPage.locator('.batch-detail-dialog')
+      const batchModal = savedResult
       await batchModal.locator('.batch-results').waitFor(); await batchModal.locator('.el-loading-mask').waitFor({ state: 'hidden' })
       if (width <= 600) {
         assert.equal(await batchModal.locator('.mobile-paper-list article').count(), 2)
@@ -223,7 +224,7 @@ async function main() {
         assert.equal(await batchModal.locator('.mobile-paper-list article').first().getByRole('button', { name: '报告', exact: true }).isVisible(), true)
       }
       await batchPage.screenshot({ path: path.join(output, `screenshots/secretary-batch-${width}.png`), animations: 'disabled' })
-      await batchPage.keyboard.press('Escape'); await batchModal.waitFor({ state: 'hidden' })
+      await batchModal.getByRole('button', {name:'返回批次列表'}).click(); await batchModal.waitFor({state:'hidden'})
       for (const current of [page, teacherPage, batchPage]) {
         assert.equal(await current.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
         assert.equal(await current.getByRole('button', { name: '打开论文助手', exact: true }).isVisible(), true)

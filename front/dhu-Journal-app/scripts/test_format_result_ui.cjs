@@ -33,6 +33,24 @@ test('missing and error modules do not become passed checks', () => {
   assert.ok(model.modules.find(row => row.id === 'Content').notice.includes('运行中断'))
   assert.equal(model.rows.some(row => row.moduleId === 'TOC'), false)
 })
+test('only matching checks inherit the archived school citations; legacy runs remain empty', () => {
+  const source = { resource_id: 'school-template', sha256: 'a'.repeat(64), citation_id: 'K012345abcdef',
+    title: '学校模板', section: '图表格式', version: '检测时版本', quote: '图题在图下方。' }
+  const mod = { details: { school_rule: { rule_id: 'figure.v1', sources: [source, {}] } }, checks: {
+    position: { rule_id: 'figure.v1', label: '图题位置 · 第7段', ok: false }, numbering: { ok: true } } }
+  const rows = normalizeFormatResult({ results: { Figure: mod } }, [], definitions).rows
+  assert.equal(rows[0].label, '图题位置 · 第7段')
+  assert.deepEqual(plain(rows[0].sources), [source])
+  assert.deepEqual(plain(rows[1].sources), [])
+  assert.deepEqual(plain(normalizeFormatResult({ results: { Figure: { checks: mod.checks } } }, [], []).rows[0].sources), [])
+  const style = { ...source, quote: '图名和表名用五号宋体加粗（居中）。' }
+  mod.details.school_caption_typography = { rule_id: 'degree.caption.typography.v1', sources: [style] }
+  mod.checks.font = { rule_id: 'degree.caption.typography.v1', label: '图题中文字体 · 第7段' }
+  const both = normalizeFormatResult({ results: { Figure: mod } }, [], definitions).rows
+  assert.deepEqual(plain(both[0].sources), [source])
+  assert.deepEqual(plain(both[2].sources), [style])
+  assert.equal(both[2].state, 'unconfirmed')
+})
 test('strict boolean outcomes, skipped outcomes and errors stay separate', () => {
   const model = normalizeFormatResult({ summary: fixture.summary, results: { Formula: { checks: {
     a: { ok: 'true', messages: ['not a boolean'] }, b: { ok: true, skipped: true },

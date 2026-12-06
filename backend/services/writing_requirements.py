@@ -52,7 +52,7 @@ def validate_fields(value):
     if 'completed_work' in value:
         work = value['completed_work']
         if not isinstance(work, str) or len(work) > 3000 or '\x00' in work:
-            raise ValueError('已完成的工作须为不超过3000字的文本。')
+            raise ValueError('研究内容与关键技术须为不超过3000字的文本。')
         fields['completed_work'] = work
     return fields
 

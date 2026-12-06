@@ -1,6 +1,6 @@
 <template>
   <section class="thesis-detector" aria-label="单篇论文检测">
-    <div class="detector-heading"><div><h2>论文检测</h2><span class="muted">硕士学位论文 · Word 原稿</span></div>
+    <div class="detector-heading">
       <div class="detector-navigation"><el-button v-if="!supervisor" text :icon="ArrowLeft" :disabled="busy" @click="emit('writing')">返回写作指导</el-button><el-button text :icon="Clock" :disabled="busy" @click="emit('history')">检测历史</el-button></div></div>
     <details v-if="recoveryRows.length || invalidRecovery || recoveryError" class="workspace-recovery" :open="view === 'setup'">
       <summary v-show="view === 'results'">待核对的检测请求<span v-if="recoveryRows.length"> · {{ recoveryRows.length }} 项</span></summary>
@@ -80,20 +80,20 @@
           <el-button v-if="result.reportUrl" :icon="Download" @click="openArtifact(result.reportUrl)">检测报告</el-button>
           <el-button v-if="result.annotatedUrl" :icon="Document" @click="openArtifact(result.annotatedUrl)">批注文档</el-button>
           <el-button :icon="Clock" @click="emit('history', result.id)">本轮历史详情</el-button>
-          <el-button :icon="ChatDotRound" :disabled="agentFiles.busy" @click="useInAgent(result.fileId)">在论文助手中查看</el-button>
+          <el-button :icon="ChatDotRound" :disabled="agentFiles.busy" @click="discuss(result)">询问本轮报告</el-button>
         </template>
       </FormatRunResult>
       <template v-else>
       <div class="section-label"><h3>{{ paperCheckLabels[result.kind] }}结果</h3><span class="result-state" :class="{ 'is-incomplete': result.incomplete || failure }">{{ result.status === 'uncertain' || result.status === 'running' ? '待确认' : failure ? '未能检查' : result.incomplete ? '待核对' : '已完成' }}</span></div>
       <div class="result-identity"><strong>{{ result.title }}</strong><span>{{ new Date(result.createdAt).toLocaleString('zh-CN') }}</span></div>
       <el-alert v-if="failure" :title="failure" type="warning" :closable="false" />
-      <div v-if="!failure && result.kind === 'terms'" class="result-numbers"><div><strong>{{ result.total ?? '--' }}</strong><span>候选术语</span></div><div><strong>{{ termResult?.new_terms?.length ?? 0 }}</strong><span>疑似新术语</span></div><div><strong class="attention">{{ termResult?.similar_pairs?.length ?? 0 }}</strong><span>相似术语对</span></div></div>
+      <div v-if="!failure && result.kind === 'terms'" class="result-numbers"><div><strong>{{ result.total ?? '--' }}</strong><span>候选术语</span></div><div v-if="termResult?.language !== 'zh'"><strong>{{ termResult?.new_terms?.length ?? 0 }}</strong><span>疑似新术语</span></div><div><strong class="attention">{{ termResult?.similar_pairs?.length ?? 0 }}</strong><span>相似术语对</span></div></div>
       <el-alert v-for="warning in warnings" :key="warning" :title="warning" type="warning" :closable="false" />
       <div v-if="result.kind === 'terms' && termResult?.all_candidate_terms?.length" class="candidate-terms"><span v-for="term in termResult.all_candidate_terms.slice(0, 24)" :key="String(term)">{{ term }}</span></div>
       <PaperNumericResult v-if="data && result.kind === 'numeric'" :data="data as NumericData" />
       <PaperStructureResult v-if="data && result.kind === 'structure'" :data="data as StructureData" />
       <div class="result-actions">
-        <el-button v-if="result.reportUrl" :icon="Download" @click="openArtifact(result.reportUrl)">{{ result.kind === 'structure' ? '结构复核报告' : '检测报告' }}</el-button><el-button v-if="result.annotatedUrl" :icon="Document" @click="openArtifact(result.annotatedUrl)">批注文档</el-button><el-button :icon="Clock" @click="emit('history', result.id)">本轮历史详情</el-button><el-button v-if="!failure && result.kind === 'terms'" :icon="ChatDotRound" :disabled="agentFiles.busy" @click="useInAgent(result.fileId)">在论文助手中查看</el-button>
+        <el-button v-if="result.reportUrl" :icon="Download" @click="openArtifact(result.reportUrl)">{{ result.kind === 'structure' ? '结构复核报告' : '检测报告' }}</el-button><el-button v-if="result.annotatedUrl" :icon="Document" @click="openArtifact(result.annotatedUrl)">批注文档</el-button><el-button :icon="Clock" @click="emit('history', result.id)">本轮历史详情</el-button><el-button v-if="!failure && data" :icon="ChatDotRound" :disabled="agentFiles.busy" @click="discuss(result)">询问本轮报告</el-button>
       </div>
       </template>
     </section>
@@ -110,6 +110,7 @@ import { authService } from '@/api/authService'
 import { paperFormatService } from '@/api/paperFormatService'
 import { thesisModules } from '@/stores/degreeWorkspace'
 import { useAgentFileStore } from '@/stores/agentFileStore'
+import { requestPageAssistant, savedReportHint, usePageAssistantSource } from '@/composables/usePageAssistant'
 import { normalizeFormatResult, type FormatResultDetails } from '@/api/formatResultUi'
 import FormatRunResult from '@/components/FormatRunResult.vue'
 import { paperCheckHistoryService, paperCheckKinds, paperCheckLabels, type PaperCheckKind, type PaperCheckRun, type SavedCheck } from '@/api/paperCheckHistoryService'
@@ -140,11 +141,13 @@ const actionLabel = computed(() => {
 const selected = ref<{ id?: number; title: string; file?: File; originalName?: string; createdAt?: string; savedStatus?: string } | null>(null)
 const fileInput = ref<HTMLInputElement>(), dragging = ref(false), busy = ref(false), error = ref('')
 type DisplayedCheck = { record: PaperCheckRun; data?: Record<string, any>; failure?: string;
-  termResult: { new_terms?: unknown[]; similar_pairs?: unknown[]; all_candidate_terms?: string[] } | null;
+  termResult: { language?: string; new_terms?: unknown[]; similar_pairs?: unknown[]; all_candidate_terms?: string[] } | null;
   warnings: string[]; formatDetails: FormatResultDetails | null }
 const results = shallowRef<DisplayedCheck[]>([])
 const view = ref<'setup' | 'results'>('setup'), activeKind = ref<PaperCheckKind>()
 const visibleResults = computed(() => results.value.filter(part => part.record.kind === activeKind.value))
+const discussionId = ref('')
+watch([view, activeKind, () => props.active], () => { discussionId.value = '' }, { flush: 'sync' })
 const pendingRequestId = ref('')
 const lastRun = shallowRef<PaperCheckRun | null>(null)
 let autoRecoveryAttempted = false
@@ -152,12 +155,42 @@ const { recoveryOwner, bookmarks, invalidRecovery, recoveryError, sameAccount, r
   () => authService.getCurrentUserFromStorage()?.id,
   () => { pendingRequestId.value = ''; selected.value = null; clearResult(); busy.value = false; emit('busy', false) },
 )
-const recoveryRows = computed(() => pendingRequestId.value && !bookmarks.value.some(item => item.requestId === pendingRequestId.value)
-  ? [...bookmarks.value, { schemaVersion: 1 as const, requestId: pendingRequestId.value, createdAt: '' }] : bookmarks.value)
+const stage = ref<'upload' | 'check' | 'query' | null>(null)
+const recoveryRows = computed(() => {
+  const id = pendingRequestId.value
+  // Keep the bookmark for reloads, without presenting an in-flight submission as a recovery.
+  if (busy.value && stage.value === 'check') return bookmarks.value.filter(item => item.requestId !== id)
+  return id && !bookmarks.value.some(item => item.requestId === id)
+    ? [...bookmarks.value, { schemaVersion: 1 as const, requestId: id, createdAt: '' }] : bookmarks.value
+})
 const linkAdvice = ref(false)
 watch(() => props.writingContext, () => { linkAdvice.value = false })
-const stage = ref<'upload' | 'check' | 'query' | null>(null)
 const selectionLocked = computed(() => busy.value || !!pendingRequestId.value || !!bookmarks.value.length || !!invalidRecovery.value || !!recoveryError.value)
+usePageAssistantSource(() => {
+  if (!props.active || !sameAccount()) return null
+  const paper = (selected.value?.title || selected.value?.originalName || '').trim()
+  const selection = kinds.value.map(kind => paperCheckLabels[kind])
+  if (kinds.value.includes('format')) selection.push('格式范围：' + (modules.value.length === thesisModules.length ? '全部模块' :
+    thesisModules.filter(m => modules.value.includes(m.id)).map(m => m.label).join('、') || '未选择'))
+  if (kinds.value.includes('numeric')) selection.push(numericLanguage.value === 'zh' ? '数值语言：中文' : '数值语言：英文')
+  const part = view.value === 'results' ? visibleResults.value[0] : undefined
+  if (part && !part.failure && part.record.id === discussionId.value) return savedReportHint('论文检测', part.record)
+  const phase = busy.value ? stage.value === 'upload' ? '上传中' : stage.value === 'query' ? '查询原请求' : '检测中'
+    : pendingRequestId.value || bookmarks.value.length || invalidRecovery.value || recoveryError.value ? '原请求待核对'
+    : part ? paperCheckLabels[part.record.kind] + ' · ' + (part.failure ? '未完成' : part.record.incomplete || part.record.status === 'partial' ? '需核对' : '已返回结果')
+    : error.value ? '请求未完成' : !selected.value ? '待选论文' : !selected.value.title.trim() ? '待填论文题目' : !canRun.value ? '待选检测范围' : results.value.length ? '已有本轮结果' : '待开始'
+  const ready = phase === '待开始' && !!paper && !agentFiles.busy && !formatOptionsOpen.value && authService.isLoggedIn()
+  const message = busy.value ? '请等待当前请求返回，无需重复提交。' : phase === '原请求待核对' ? '请先查询原请求，不要重复检测。'
+    : part ? (part.failure || part.record.incomplete ? '请核对左侧结果中的提示。' : '可以在左侧查看本项明细，也可以在检测历史中找回本轮结果。')
+    : phase === '已有本轮结果' ? '切换到“本轮结果”即可查看，无需再次提交。'
+    : error.value ? '请先查看左侧的请求提示。' : !selected.value ? '请选择已有论文，或上传一份 Word 原稿。'
+    : phase === '待填论文题目' ? '请在左侧填写论文题目，无需重新选择文件。'
+    : !canRun.value ? '请在左侧补全检测范围。' : '尚未启动。按页面配置开始，将使用左侧这份论文。'
+  return { snapshot: { area: '论文检测', phase, paper, selection,
+    paper_state: selected.value?.file ? 'local_selected' : selected.value?.id ? 'saved' : 'none',
+    start_available: ready }, message,
+    command: ready ? { label: '按页面配置开始检测', run: runCheck } : undefined }
+})
 function clearResult() { results.value = []; lastRun.value = null; activeKind.value = undefined; view.value = 'setup' }
 function clearSelection() { if (!selectionLocked.value) { selected.value = null; linkAdvice.value = false; clearResult() } }
 function toggleAll(value: unknown) { modules.value = value ? thesisModules.map(module => module.id) : [] }
@@ -223,8 +256,9 @@ async function prepareRecheck(row: PaperCheckRun) {
 }
 defineExpose({ prepareNewCheck, prepareRecheck })
 function openArtifact(url?: string | null) { if (url?.startsWith('/api/')) window.open(url, '_blank', 'noopener,noreferrer') }
-async function useInAgent(fileId: number) {
-  try { await agentFiles.select(fileId) } catch (failure: any) { ElMessage.error(failure.message || '论文选择失败') }
+function discuss(record: PaperCheckRun) {
+  discussionId.value = record.id
+  requestPageAssistant()
 }
 function showSaved(saved: SavedCheck) {
   const state = checkRecoveryState(saved, pendingRequestId.value)
@@ -365,7 +399,7 @@ watch(() => props.active, active => {
 .thesis-detector { min-width: 0; color: #303c43; container: thesis-detection / inline-size; }
 h2, h3, p { margin: 0; }
 .detector-heading, .section-label, .check-action { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
-.detector-heading h2 { font-size: 23px; font-weight: 600; margin-bottom: 4px; }
+.detector-heading { justify-content: flex-end; }
 .muted { color: #65727c; font-size: 14px; }
 .detector-section { padding: 12px 0; border-bottom: 1px solid #eceef0; }
 .section-label { margin-bottom: 9px; min-height: 30px; }

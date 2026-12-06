@@ -61,7 +61,7 @@ class AgentCoreHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.path in {"/agent-run", "/paper-task-route", "/context-summary", "/writing-advice", "/text-embeddings"}:
+            if self.path in {"/agent-run", "/paper-task-route", "/context-summary", "/writing-advice", "/text-embeddings", "/structure-report-question", "/structure-review", "/writing-advice-question", "/batch-page-question"}:
                 token = self.headers.get("X-Agent-Internal-Token", "")
                 expected = os.getenv("AGENT_INTERNAL_TOKEN", "dev-agent-internal-token")
                 if self.client_address[0] not in {"127.0.0.1", "::1"} or not hmac.compare_digest(token, expected):
@@ -73,7 +73,38 @@ class AgentCoreHandler(BaseHTTPRequestHandler):
             if self.path == '/text-embeddings' and not 0 < int(self.headers.get('Content-Length', '0')) <= 1024 * 1024:
                 self._send_json({'success': False, 'message': 'Invalid embedding request size'}, 413)
                 return
+            if self.path == '/structure-review' and not 0 < int(self.headers.get('Content-Length', '0')) <= 131072:
+                self._send_json({'message': 'Invalid structure review size'}, 413)
+                return
             payload = self._read_json()
+            if self.path == '/structure-review':
+                from agent.structure_semantic_core import run_review
+                try:
+                    self._send_json(asyncio.run(run_review(payload)))
+                except Exception:
+                    self._send_json({'success': False, 'message': 'Structure review unavailable'}, 503)
+                return
+            if self.path == '/batch-page-question':
+                from agent.batch_workspace import classify
+                try:
+                    self._send_json(asyncio.run(classify(payload)))
+                except Exception:
+                    self._send_json({'success': False, 'message': 'Batch question unavailable'}, 503)
+                return
+            if self.path == '/writing-advice-question':
+                from agent.writing_advice_reader import classify
+                try:
+                    self._send_json(asyncio.run(classify(payload)))
+                except Exception:
+                    self._send_json({'success':False,'message':'Writing question unavailable'},503)
+                return
+            if self.path == '/structure-report-question':
+                from agent.structure_report_reader import select_evidence
+                try:
+                    self._send_json(asyncio.run(select_evidence(payload)))
+                except Exception:
+                    self._send_json({'success': False, 'message': 'Report question unavailable'}, 503)
+                return
             if self.path == '/text-embeddings':
                 from agent.embedding_core import run_embeddings
                 try:
@@ -89,6 +120,7 @@ class AgentCoreHandler(BaseHTTPRequestHandler):
             if self.path == '/writing-advice':
                 from agent.writing_advice_contract import EvidenceBasisError, OutlineClosureError, WRITING_MODEL_ERROR_STATUSES
                 from agent.writing_advice_core import WritingModelProblem, run_writing_advice
+                from agent.writing_chapter_layout import ChapterClaimError
                 from agent.writing_outline_work import WorkOutlineError
 
                 try:
@@ -104,6 +136,10 @@ class AgentCoreHandler(BaseHTTPRequestHandler):
                 except WorkOutlineError as exc:
                     self._send_json({'success': False, 'code': 'advice_work_mismatch',
                                      'missing': exc.missing, 'extra': exc.extra}, 422)
+                    return
+                except ChapterClaimError:
+                    self._send_json({'success': False, 'code': 'advice_chapter_claim',
+                                     'message': 'Chapter explanation could not be verified'}, 422)
                     return
                 except OutlineClosureError:
                     self._send_json({'success': False, 'code': 'advice_outline_closure',

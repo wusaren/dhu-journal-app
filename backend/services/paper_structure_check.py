@@ -197,7 +197,8 @@ def _manual_chapter(text, index):
         return None
     label = text[number.end():].strip()
     if (sum(char.isalnum() for char in label) < 2 or SENTENCE_END.search(label)
-            or CHAPTER_MENTION.search(label)):
+            or CHAPTER_MENTION.search(label)
+            or re.match(r'^(?:是|为)?[^，,：:]{1,24}[，,：:]\s*(?:本章|对.{1,16}进行|介绍|说明|重点|主要|阐述|指出|综述)', label)):
         return None
     return _entry(text, 1, index, ())
 
@@ -215,7 +216,7 @@ def _page_break_before(paragraph):
     return False
 
 
-def inspect_structure(document, *, filename=''):
+def inspect_structure(document, *, filename='', review_reader=None):
     root = document.element.body
     styles = {node.get(qn('w:styleId')): node for node in document.styles.element.findall(qn('w:style'))}
     codes, toc_starts, toc_ends, has_listnum = _toc_fields(root)
@@ -285,6 +286,8 @@ def inspect_structure(document, *, filename=''):
                 if level > 1:
                     alignment.subheading(entry.text, entry.label, level, index)
                 headings.append(entry)
+            if review_reader is not None:
+                review_reader.heading(level, entry.text, index)
         else:
             label = normalize('NFKC', text)
             caption = any(CAPTION_STYLE.fullmatch(ident) or CAPTION_STYLE.fullmatch(name) for ident, name, _ in chain)
@@ -298,6 +301,12 @@ def inspect_structure(document, *, filename=''):
                     in_directory = False
             if candidate and not in_directory:
                 manual.append(candidate)
+            if review_reader is not None and not caption:
+                if toc_title or (not in_directory and (candidate or UNSTYLED_BOUNDARY.fullmatch(label)
+                        or re.fullmatch(r'(?:中文|英文)?摘\s*要|abstract', label, re.I))):
+                    review_reader.heading(1, text, index)
+                elif not in_directory and not numbered_row:
+                    review_reader.body(index, text)
             if not caption and (toc_title or not in_directory and (candidate or UNSTYLED_BOUNDARY.fullmatch(label))):
                 alignment.stop_at_unstyled_boundary()
                 if current_chapter is not None and coverage[current_chapter] == 'empty':
@@ -314,7 +323,14 @@ def inspect_structure(document, *, filename=''):
             return finish(directory, headings, 0, [], ['目录或正文标题过多，未完成全面对照。'], alignment, coverage, manual)
 
     chapters = sorted([h for h in headings if h.level == 1] + manual, key=lambda h: h.paragraph)
-    overall = assess_knowledge(document, [h.label for h in chapters if not NON_CHAPTER.search(h.label)], filename)
+    located, parent_title = [], ''
+    for h in headings:
+        if h.level == 1:
+            parent_title = h.label
+        if not NON_CHAPTER.search(parent_title):
+            located.append((h.text, h.label, h.paragraph, parent_title))
+    overall = assess_knowledge(document, [h.label for h in chapters if not NON_CHAPTER.search(h.label)], filename,
+                               located_headings=located)
     if manual and overall['references']:
         overall['message'] += '部分章标题由编号推定，请确认标题层级。'
     if not directory:

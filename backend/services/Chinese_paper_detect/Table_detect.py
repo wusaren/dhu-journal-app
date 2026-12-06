@@ -873,7 +873,7 @@ def check_caption_text_rules(table_item, tpl):
     return report
 
 
-def check_caption_format(paragraph, expected, tpl, language='cn', doc=None):
+def check_caption_format(paragraph, expected, tpl, language='cn', doc=None, school_typography=False):
     """
     检查表格标题格式
     参数:
@@ -933,7 +933,7 @@ def check_caption_format(paragraph, expected, tpl, language='cn', doc=None):
 
     # 加粗：任意一个 run 加粗则视为加粗（更严格）
     is_bold = any(bold_values)
-    if not should_skip_check('font_size'):
+    if not school_typography and not should_skip_check('font_size'):
         expected_size = float(expected.get('font_size_pt', 10.5))
         if abs(size_pt - expected_size) > 0.5:
             report['ok'] = False
@@ -942,7 +942,7 @@ def check_caption_format(paragraph, expected, tpl, language='cn', doc=None):
             else:
                 report['messages'].append(f'英文表题字号应为{_get_font_size_name(expected_size)}({expected_size}pt)，实际为{_get_font_size_name(size_pt)}({size_pt}pt)')
 
-    if not should_skip_check('font_name'):
+    if not school_typography and not should_skip_check('font_name'):
         if language == 'cn':
             expected_cn_font = expected.get('font_name_eastasia')
             if expected_cn_font:
@@ -961,7 +961,7 @@ def check_caption_format(paragraph, expected, tpl, language='cn', doc=None):
                 report['ok'] = False
                 report['messages'].append(f"英文表题字体应为{expected_en_font}，实际为{font_ascii or '未设置'}")
 
-    if not should_skip_check('bold') and 'bold' in expected:
+    if not school_typography and not should_skip_check('bold') and 'bold' in expected:
         expected_bold = bool(expected.get('bold'))
         if is_bold != expected_bold:
             report['ok'] = False
@@ -991,7 +991,7 @@ def check_caption_format(paragraph, expected, tpl, language='cn', doc=None):
             else:
                 report['messages'].append(f"英文表题应为无特殊颜色，实际为{'#' + actual_color if actual_color else '默认/无特殊颜色'}")
 
-    if not should_skip_check('alignment') and expected.get('alignment'):
+    if not school_typography and not should_skip_check('alignment') and expected.get('alignment'):
         alignment_map = {"left": 0, "center": 1, "right": 2, "justify": 3}
         exp = alignment_map.get(str(expected.get('alignment')).lower())
         if exp is not None:
@@ -1390,7 +1390,8 @@ def check_table_numbering_by_chapter(table_items, tpl):
     return report
 
 
-def check_doc_with_template(doc_path, template_identifier, skip_checks=None, debug=None, log_file_path=None):
+def check_doc_with_template(doc_path, template_identifier, skip_checks=None, debug=None, log_file_path=None,
+                            school_position_check=None):
     global _skip_checks_config
     _skip_checks_config = skip_checks or []
 
@@ -1415,6 +1416,12 @@ def check_doc_with_template(doc_path, template_identifier, skip_checks=None, deb
             'debug': dbg
         }
     }
+
+    school_captions = set()
+    if school_position_check is not None and 'caption_position' not in (skip_checks or ()):
+        from services.degree_caption_typography import evaluate
+        report['school_table_rule'] = school_position_check(doc, table_items, body_p_map)
+        report['school_caption_typography'], school_captions = evaluate(doc, report['school_table_rule'], '表题', skip_checks)
 
     if not table_items:
         report['table_detection']['ok'] = False
@@ -1475,7 +1482,8 @@ def check_doc_with_template(doc_path, template_identifier, skip_checks=None, deb
         if cn_para is None:
             cn_format = {'ok': False, 'messages': [messages.get('caption_missing_cn', '未找到中文表题')]}
         else:
-            cn_format = check_caption_format(cn_para, expected_cn, tpl, language='cn', doc=doc)
+            cn_format = check_caption_format(cn_para, expected_cn, tpl, language='cn', doc=doc,
+                                             school_typography=item.get('caption_cn_paragraph_index') in school_captions)
 
         en_check = check_rules.get('caption_en_check', True)
         if en_check and en_para is not None:

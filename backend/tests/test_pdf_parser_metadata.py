@@ -7,12 +7,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.pdf_parser import (
     clean_corresponding_text,
     extract_paper_info_from_json,
+    extract_printed_page_range,
     normalize_citation_text,
     normalize_title_text,
     parse_chinese_authors,
     parse_english_authors,
     synchronize_author_stars,
 )
+
+
+class PrintedPageTests(unittest.TestCase):
+    def test_header_page_confirmed_by_subsequent_printed_page(self):
+        pages = {4: [{'type': 'header', 'text': '26110000084006'}, {'type': 'header', 'text': '114'}],
+                 5: [{'type': 'page_number', 'text': '115'}]}
+        self.assertEqual(extract_printed_page_range(pages, 4, 5), (114, 115))
+
+    def test_consistent_interior_pages_recover_both_missing_endpoints(self):
+        pages = {3: [{'type': 'page_number', 'text': '115'}],
+                 4: [{'type': 'page_number', 'text': '116'}]}
+        self.assertEqual(extract_printed_page_range(pages, 2, 5), (114, 117))
+
+    def test_conflicting_or_lone_unconfirmed_number_is_not_a_range(self):
+        pages = {0: [{'type': 'header', 'text': '26110000084006'}],
+                 1: [{'type': 'page_number', 'text': '115'}],
+                 2: [{'type': 'page_number', 'text': '216'}]}
+        for end in (0, 1, 2):
+            self.assertEqual(extract_printed_page_range(pages, 0, end), (None, None))
 
 
 class TitleNormalizationTests(unittest.TestCase):

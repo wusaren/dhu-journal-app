@@ -47,6 +47,7 @@
         </el-tag>
       </div>
       <el-alert v-if="result.llm.error" :title="result.llm.error" type="warning" :closable="false" />
+      <h4 v-if="result.table_comparison">摘要与结果段落对照</h4>
       <dl class="numeric-metrics">
         <div v-for="metric in metrics" :key="metric.label">
           <dt>{{ metric.label }}</dt>
@@ -67,7 +68,7 @@
               <td>{{ row.claim_a.property || '待核对指标' }}</td>
               <td>{{ row.claim_a.raw_value }}</td>
               <td>{{ row.claim_b?.raw_value ?? '—' }}</td>
-              <td>{{ row.diff == null ? '—' : (row.diff > 0 ? '+' : '') + row.diff }}</td>
+              <td>{{ row.diff == null ? '—' : (row.diff > 0 ? '+' : '') + row.diff }}<template v-if="row.diff != null && row.diff_unit"> {{ row.diff_unit }}</template></td>
               <td><el-tag size="small" effect="light" :type="tagType(row.status)">{{ row.label }}</el-tag></td>
             </tr>
           </tbody>
@@ -90,6 +91,7 @@
           </ul>
         </section>
       </details>
+      <NumericTableEvidence v-if="result.table_comparison" :data="result.table_comparison" />
     </section>
   </section>
 </template>
@@ -98,11 +100,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Document, Search, Upload } from '@element-plus/icons-vue'
 import apiClient from '@/api/axios'
+import NumericTableEvidence from '@/components/NumericTableEvidence.vue'
+import type { NumericTableComparison } from '@/api/numericTableEvidence'
 
 type Side = 'A' | 'B'
 type Candidate = { raw_value: string; evidence?: string; candidate_source?: 'uie' | 'rule' }
 type Claim = { index: number; property: string; raw_value: string }
-type Match = { status: string; label: string; claim_a: Claim; claim_b: Claim | null; diff: number | null }
+type Match = { status: string; label: string; claim_a: Claim; claim_b: Claim | null; diff: number | null; diff_unit?: string | null }
 type Result = {
   success: true
   language: 'zh' | 'en'
@@ -111,6 +115,7 @@ type Result = {
   extraction: Record<Side, { uie_count?: number; rule_count?: number }>
   raw: Record<Side, Candidate[]>
   comparison: { summary: Record<string, number>; matches: Match[] }
+  table_comparison?: NumericTableComparison
 }
 const emit = defineEmits<{ busy: [value: boolean] }>()
 

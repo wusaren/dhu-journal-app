@@ -39,7 +39,7 @@ async function main() {
         await references.locator('.reference-list li').first().waitFor()
         assert.equal(await references.locator('.reference-list li').count(), 4)
         assert.equal(await references.locator('.reference-count').innerText(), '7')
-        const title = page.getByRole('textbox', { name: '论文题目或研究主题', exact: true })
+        const title = page.getByRole('textbox', { name: '论文题目', exact: true })
         const manualTitle = `人工验证${width}：浏览资料不改变主题`
         await title.fill(manualTitle)
         const query = page.getByRole('textbox', { name: '搜索优秀论文', exact: true })

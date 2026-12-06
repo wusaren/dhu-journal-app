@@ -1,0 +1,60 @@
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const { chromium } = require('playwright')
+
+async function main() {
+  const { WORKSPACE_LIVE_BASE: base, WORKSPACE_LIVE_OUTPUT: output } = process.env
+  assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
+  assert.equal((await fetch(base + '/acceptance/workspace-health').then(r => r.json())).mode, 'isolated_real_workspace')
+  const browser = await chromium.launch({ channel: 'msedge', headless: true })
+  try {
+    const page = await browser.newPage({ viewport: { width: 1560, height: 1000 } })
+    page.setDefaultTimeout(25000)
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    await page.goto(base + '/login')
+    await page.getByPlaceholder('请输入用户名', { exact: true }).fill('acceptance_secretary')
+    await page.getByPlaceholder('请输入密码', { exact: true }).fill('acceptance-only-password')
+    await page.locator('.login-form').getByRole('button', { name: '登录', exact: true }).click()
+    await page.getByRole('tab', { name:'教务秘书', exact:true }).click()
+    await page.getByRole('button', { name:'批次历史', exact:true }).click()
+    await page.getByRole('button', { name:'查看结果', exact:true }).click()
+    await page.getByRole('button', { name:'询问本批次结果', exact:true }).click()
+    const panel = page.getByRole('complementary', { name:'论文助手' })
+    const response = page.waitForResponse(r => new URL(r.url()).pathname === '/api/agent/chat' && r.request().method() === 'POST')
+    await panel.getByRole('textbox', { name:'给论文助手发消息' }).fill('哪几篇没达到阈值，具体是哪些项没通过？')
+    await panel.getByRole('button', { name:'发送消息' }).click()
+    const r = await response, body = await r.json()
+    assert.equal(body.routed_by, 'batch_result_read', JSON.stringify(body))
+    assert.equal(body.read_only_reference, true)
+    assert.equal(body.batch_result_id, 1)
+    assert.equal(body.success, true)
+    assert.doesNotMatch(body.answer, /明细不完整|无法据此确认其他未通过项/)
+    assert.doesNotMatch(r.request().postData(), /details_json|pass_rate|name="files"|batch_queue/)
+    assert.match(body.answer, /阈值 85%。.*2 篇未达标，0 篇达标/)
+    const [first, second] = body.answer.split('DEMO002')
+    assert.match(first, /图书预约.docx：66.67%/)
+    assert.match(first, /中文\[格式\].*字体大小/)
+    assert.match(first, /英文\[结构\].*未找到英文标题/)
+    assert.match(second, /教室预约.docx：83.33%/)
+    assert.match(second, /英文\[结构\].*未找到英文标题/)
+    assert.doesNotMatch(second, /中文\[格式\]/)
+    await panel.getByText(/教室预约.docx：83.33%/).last().waitFor()
+    await page.screenshot({path:path.join(output,'saved-batch-answer.png'), animations:'disabled'})
+    const ref = {area:'批量检测', phase:'解读批次结果', batch_result_id:1}
+    const askRef = workspace => page.request.post(base + '/api/agent/chat', {multipart:{
+      message:'查看未通过项', page_context:JSON.stringify({workspace})}})
+    for (const bad of [{...ref, batch_queue:{}}, {...ref, batch_result_id:0}]) {
+      assert.equal((await askRef(bad)).status(), 400)
+    }
+    const unknown = await (await askRef({...ref, batch_result_id:999})).json()
+    assert.equal(unknown.success, false)
+    assert.doesNotMatch(unknown.answer, /DEMO00|66\.67|83\.33/)
+    await page.getByRole('button', {name:'返回批次列表'}).click()
+    await panel.getByText('批次历史', {exact:true}).waitFor()
+    assert.equal(await panel.getByRole('button', {name:'查看未达标论文与原因'}).count(), 0)
+    assert.deepEqual(errors, [])
+    console.log(body.answer)
+  } finally { await browser.close() }
+}
+main().catch(e => { console.error(e); process.exitCode = 1 })

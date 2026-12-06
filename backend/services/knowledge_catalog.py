@@ -50,6 +50,13 @@ def paper_year(item):
     return paper.get('year', paper.get('selection_year', ''))
 
 
+def paper_browse_key(item):
+    paper = item.get('paper') or {}
+    year = str(paper_year(item) or paper.get('cohort') or '')
+    return (not str(paper.get('degree', '')).startswith('本科'), not bool(item.get('reference_pdf')),
+            -int(year) if year.isascii() and year.isdigit() else 0, item['title'], item['id'])
+
+
 def resource_search_text(item):
     paper = item.get('paper') or {}
     return ' '.join(str(value or '') for value in (item['title'], item['source'], item['description'],
@@ -148,12 +155,15 @@ class KnowledgeCatalog:
         curated = index.curated_papers()
         paper_states = index.states(curated)
         builtins = [{**row, **paper_states.get(row['id'], {})} for row in curated] + self.knowledge.resources() + self.terms.resources() + [builtin_resource(key) for key in BUILTINS]
+        # Reorder the paper portion before pagination, including the mixed templates tab.
+        if not query:
+            builtins[:len(curated)] = sorted(builtins[:len(curated)], key=paper_browse_key)
         eligible = [item for item in builtins if (not category or item['category'] == category)
                     and (not kind or item['kind'] == kind)
                     and (not year or str(paper_year(item)) == year)
                     and (not file_type or item['file_type'].upper() == file_type or file_type == 'PDF' and item.get('reference_pdf'))]
         filtered = [item for item in eligible if not query or query.lower() in resource_search_text(item)]
-        if papers_only:
+        if papers_only and query:
             # Keep readable originals above notices when the catalog grows.
             filtered.sort(key=lambda item: (bool(item.get('reference_pdf')), paper_year(item) or 0), reverse=True)
         selected = filtered[offset:offset + limit]

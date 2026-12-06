@@ -22,7 +22,7 @@ from services.knowledge_catalog import KnowledgeCatalog
 from services.knowledge_papers import file_hash, install_paper_resources
 from services.paper_reference_index import PaperReferenceIndex, ReferenceConflict, normalized_vector, reviewable_passage
 from services.paper_reference_parser import parse_reference
-from services.paper_writing_guide import original_sections
+from services.paper_writing_guide import original_sections, reading_contents
 from services.paper_embedding_service import preview_index, build_index, query_vectors
 from services.writing_advice import prepare_payload
 from services.writing_automatic_references import automatic_conditions
@@ -137,7 +137,7 @@ class PaperReferenceTests(unittest.TestCase):
         canvas.save()
         return resource, path
 
-    def test_notice_attachment_preserves_identity_and_restricts_download_and_model_by_default(self):
+    def test_notice_attachment_preserves_identity_and_honors_explicit_excerpt_restriction(self):
         from services.writing_evidence_review import find_evidence
         row, pdf = self.notice_pdf_fixture()
         key = row['id']
@@ -149,8 +149,8 @@ class PaperReferenceTests(unittest.TestCase):
         with patch('services.knowledge_papers.PaperResources.resources', return_value=[row]):
             with self.assertRaisesRegex(ValueError, '核验编号'):
                 self.index.attach_notice_pdf(key, pdf, authorization_ref=' ')
-            self.assertTrue(self.index.attach_notice_pdf(key, pdf, authorization_ref='ARTIFICIAL-TEST-LOCAL'))
-            self.assertFalse(self.index.attach_notice_pdf(key, pdf, authorization_ref='ARTIFICIAL-TEST-LOCAL'))
+            self.assertTrue(self.index.attach_notice_pdf(key, pdf, authorization_ref='ARTIFICIAL-TEST-LOCAL', model_excerpts=False))
+            self.assertFalse(self.index.attach_notice_pdf(key, pdf, authorization_ref='ARTIFICIAL-TEST-LOCAL', model_excerpts=False))
             with self.assertRaises(ReferenceConflict):
                 self.index.attach_notice_pdf(key, pdf, authorization_ref='ARTIFICIAL-TEST-LOCAL', model_excerpts=True)
             preview = self.student.get('/api/knowledge/resources/' + key).json['data']['resource']
@@ -174,7 +174,7 @@ class PaperReferenceTests(unittest.TestCase):
             self.assertIn(key, [p['resource_id'] for p in response.json['data']['automatic_references']['papers']])
             self.assertNotIn(key, [s['resource_id'] for s in response.json['data']['sources']])
 
-    def test_cohort_intake_atomic_idempotent_and_local_only(self):
+    def test_cohort_intake_idempotent_with_excerpts_without_download(self):
         row, pdf = self.notice_pdf_fixture()
         with self.assertRaisesRegex(ValueError, '封面题名'):
             self.index.add_cohort_pdf(pdf, '这不是原件题目', '2022', '系统开发')
@@ -186,9 +186,24 @@ class PaperReferenceTests(unittest.TestCase):
         detail = self.student.get('/api/knowledge/resources/' + key)
         self.assertEqual(detail.status_code, 200, detail.json)
         pdf_meta = detail.json['data']['resource']['reference_pdf']
-        self.assertFalse(pdf_meta['downloadable'] or pdf_meta['model_excerpts'])
+        self.assertFalse(pdf_meta['downloadable'])
+        self.assertTrue(pdf_meta['model_excerpts'])
         self.assertTrue(self.index.get(1, key)['chunks'])
         self.assertEqual(self.student.get('/api/knowledge/resources/' + key + '/download?file_type=PDF').status_code, 403)
+
+    def test_cohort_fulltext_requires_record_then_allows_signed_in_access(self):
+        row, pdf = self.notice_pdf_fixture()
+        with self.assertRaisesRegex(ValueError, '确认记录'):
+            self.index.add_cohort_pdf(pdf, row['title'], '2022', '系统开发', downloadable=True)
+        key, added = self.index.add_cohort_pdf(pdf, row['title'], '2022', '系统开发',
+                                               downloadable=True, authorization_ref='ARTIFICIAL-ORIGINAL-ACCESS')
+        self.assertTrue(added)
+        for mode in ('inline', 'attachment'):
+            url = '/api/knowledge/resources/' + key + '/download?file_type=PDF&display=' + mode
+            with self.student.get(url) as r:
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.data, pdf.read_bytes())
+            self.assertEqual(self.app.test_client().get(url, headers={'Accept':'application/json'}).status_code, 401)
 
     def test_visually_reviewed_title_is_bound_to_pdf_and_first_page(self):
         row, pdf = self.notice_pdf_fixture(school_on_fourth='仅在第四页出现的文字')
@@ -229,7 +244,7 @@ class PaperReferenceTests(unittest.TestCase):
             self.assertEqual(result.json['data']['resource']['file_type'], 'PDF')
             self.assertEqual({item['id'] for item in self.index.curated_papers()}, {bachelor['id'], master['id']})
 
-    def test_curated_anonymous_pdf_checks_school_and_keeps_local_usage(self):
+    def test_curated_anonymous_pdf_checks_school_without_enabling_downloads(self):
         row, pdf = self.notice_pdf_fixture(author='稿件已匿名', school_on_fourth='人工验收学校')
         row['paper'].update(provenance='public_local_thesis', anonymized=True, author='作者已匿名')
         wrong = deepcopy(row)
@@ -242,7 +257,9 @@ class PaperReferenceTests(unittest.TestCase):
             preview = self.student.get('/api/knowledge/resources/' + row['id']).json['data']['resource']
             self.assertEqual(preview['paper']['author'], '作者已匿名')
             self.assertFalse(preview['reference_pdf']['downloadable'])
-            self.assertFalse(preview['reference_pdf']['model_excerpts'])
+            self.assertTrue(preview['reference_pdf']['model_excerpts'])
+            self.assertEqual(self.student.get('/api/knowledge/resources/' + row['id'] +
+                             '/download?file_type=PDF&display=inline').status_code, 403)
 
     def test_larger_limit_only_for_curated_local_only_pdf(self):
         row, _ = self.notice_pdf_fixture()
@@ -255,9 +272,8 @@ class PaperReferenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '20MB'):
                 self.index.attach_notice_pdf(row['id'], pdf, authorization_ref='ARTIFICIAL-LOCAL')
             row['paper']['provenance'] = 'public_local_thesis'
-            for permission in ({'downloadable': True}, {'model_excerpts': True}):
-                with self.assertRaisesRegex(ValueError, '20MB'):
-                    self.index.attach_notice_pdf(row['id'], pdf, authorization_ref='ARTIFICIAL-LOCAL', **permission)
+            with self.assertRaisesRegex(ValueError, '20MB'):
+                self.index.attach_notice_pdf(row['id'], pdf, authorization_ref='ARTIFICIAL-LOCAL', downloadable=True)
             with self.assertRaisesRegex(ValueError, 'parser reached'):
                 self.index.attach_notice_pdf(row['id'], pdf, authorization_ref='ARTIFICIAL-LOCAL')
 
@@ -270,6 +286,14 @@ class PaperReferenceTests(unittest.TestCase):
             with self.student.get('/api/knowledge/resources/' + key + '/download?file_type=PDF') as download:
                 self.assertEqual(download.status_code, 200)
                 self.assertEqual(download.data, pdf.read_bytes())
+                self.assertTrue(download.headers['Content-Disposition'].startswith('attachment;'))
+            url = '/api/knowledge/resources/' + key + '/download?file_type=PDF&display=inline'
+            with self.student.get(url) as shown:
+                self.assertEqual(shown.status_code, 200)
+                self.assertEqual(shown.mimetype, 'application/pdf')
+                self.assertTrue(shown.headers['Content-Disposition'].startswith('inline;'))
+                self.assertEqual(shown.data, pdf.read_bytes())
+            self.assertEqual(self.student.get(url + '&expected_sha256=' + '0'*64).status_code, 409)
             fields = {**empty_fields(), 'title': '图书预约流程', 'requirements': '系统实现和实验测试怎么分章？'}
             preview = self.student.post('/api/writing-requirements/advice/preview',
                                         json={'fields': fields, 'retrieval_mode': 'research'})
@@ -285,7 +309,7 @@ class PaperReferenceTests(unittest.TestCase):
         from scripts.link_reference_pdfs import main
         row, pdf = self.notice_pdf_fixture()
         arguments = ['link_reference_pdfs.py', '--apply', '--notice-id', row['id'],
-                     '--authorization-ref', 'ARTIFICIAL-TEST-CLI', '--rebuild-embeddings',
+                     '--authorization-ref', 'ARTIFICIAL-TEST-CLI', '--excerpts-only', '--rebuild-embeddings',
                      '--paper-dir', str(self.index.archive.root), '--database', str(self.index.database), str(pdf)]
         with patch('sys.argv', arguments), redirect_stdout(StringIO()) as stdout, \
                 patch('services.knowledge_papers.PaperResources.resources', return_value=[row]), \
@@ -471,6 +495,7 @@ class PaperReferenceTests(unittest.TestCase):
             self.assertEqual(reply.status_code, 200, reply.json)
             generated = reply.json['data']
             model.assert_called_once_with({'fields': validate_fields(fields), 'sources': preview['sources'],
+                                           'reference_structures': preview['reference_structures'],
                                            'outline_depth': 3, 'require_paper_evidence': True})
             self.assertEqual(generated['automatic_references'], refs)
             self.assertEqual(generated['advice']['evidence'][0]['citation_id'], source['citation_id'])
@@ -505,6 +530,40 @@ class PaperReferenceTests(unittest.TestCase):
             for row in rows]}
         with patch('services.writing_automatic_references.find_evidence', return_value={'candidates': [robot]}):
             self.assertEqual(select_automatic_references(1, 'owner-1', topic), ('no_match', []))
+
+    def test_content_only_topic_reaches_preview_generation_and_history(self):
+        key, path, _ = self.archive_pdf_fixture(body=True)
+        self.index.attach_archive_pdf(key, path)
+        root = '/api/writing-requirements/advice'
+        fields = {**empty_fields(), 'completed_work': '计划研究 Lantern cataloguing。'}
+        with patch('services.writing_advice.call_writing_core', side_effect=fake_model) as model:
+            reply = self.student.post(root + '/preview', json={'fields': fields, 'retrieval_mode': 'research'})
+            self.assertEqual(reply.status_code, 200, reply.json)
+            preview = reply.json['data']
+            self.assertEqual(preview['fields'], fields)
+            self.assertIn(key, [paper['resource_id'] for paper in preview['automatic_references']['papers']])
+            self.assertTrue(any(row['resource_id'] == key for row in preview['sources']))
+            request = {'fields': fields, 'preview_token': preview['preview_token'], 'consent': True}
+            edited = self.student.post(root + '/generate', json={**request, 'fields': {**fields, 'completed_work': '计划研究 Lantern cataloguing 的改进。'}})
+            self.assertEqual(edited.status_code, 409, edited.json)
+            model.assert_not_called()
+            reply = self.student.post(root + '/generate', json=request)
+            self.assertEqual(reply.status_code, 200, reply.json)
+            model.assert_called_once()
+            saved = self.student.post(root + '/history', json={'save_token': reply.json['data']['save_token']})
+            self.assertEqual(saved.status_code, 200, saved.json)
+            self.assertEqual(saved.json['data']['fields'], fields)
+            listed = self.student.get(root + '/history', query_string={'q': 'Lantern'}).json['data']['items']
+            self.assertEqual(listed[0]['title'], fields['completed_work'])
+
+    def test_content_topics_exclude_generic_progress_and_respect_explicit_title(self):
+        fields = {**empty_fields(), 'title': '题目待定', 'direction': '暂未确定'}
+        for text in ('已完成数据采集，计划开展对比实验。', '不研究图像分割。', '正在整理资料。'):
+            self.assertEqual(automatic_conditions({**fields, 'completed_work': text}), [])
+        rows = automatic_conditions({**fields, 'completed_work': '计划研究运维指标异常检测。暂不做图像分割。'})
+        self.assertEqual([(r['text'], r['source']) for r in rows], [('运维指标异常检测', 'completed_work')])
+        titled = {**fields, 'title': '知识图谱'}
+        self.assertEqual(automatic_conditions(titled), automatic_conditions({**titled, 'completed_work': '计划研究图像分割。'}))
 
     def test_automatic_advice_does_not_confuse_missing_topic_with_no_paper(self):
         root = '/api/writing-requirements/advice'
@@ -661,6 +720,17 @@ class PaperReferenceTests(unittest.TestCase):
                   'chunks': chunks}
         self.assertEqual(original_sections(detail, 'algorithm'), [{'kind': 'method', 'title': title,
                            'location': '第28页第4行', 'citation_id': 'K' + 'c' * 12}])
+
+    def test_reading_contents_keeps_numeric_order_and_only_links_matching_body(self):
+        headings = ['第二章 方法', '1.10 小结', '1.2 研究问题', '1.2.1 数据', '1.2 研究问题', '1. 绪论']
+        indexed = {('1.2 研究问题', '第12页第4行'): ('body', 0), ('1.2 数据', '第3页第1行'): ('wrong', 0)}
+        chapters = reading_contents([{'heading': h} for h in headings], indexed)
+        self.assertEqual([c['title'] for c in chapters], ['绪论', '方法'])
+        rows = chapters[0]['sections']
+        self.assertEqual([r['number'] for r in rows], ['1.2', '1.2.1', '1.10'])
+        self.assertEqual((rows[0]['citation_id'], rows[0]['page']), ('body', 12))
+        self.assertNotIn('citation_id', rows[1])
+        self.assertEqual(reading_contents([], indexed)[0]['title'], '')
 
     def test_writing_guide_prefers_concrete_titles_and_returns_later_sections(self):
         specs = [

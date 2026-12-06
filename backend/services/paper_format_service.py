@@ -1082,6 +1082,11 @@ class ChinesePaperFormatService:
 
         # 确保所有数据都是JSON可序列化的
         # 这是关键步骤，防止Paragraph等对象导致序列化失败
+        if module_name in ('Table', 'Figure') and isinstance(report, dict):
+            from services.degree_caption_sources import report_groups
+            for detail, _, school in report_groups(module_name, report):
+                checks.update(school['checks'])
+                details[detail] = {k: school[k] for k in ('rule_id', 'sources')}
         serializable_checks = self._make_json_serializable(checks)
         serializable_summary = self._make_json_serializable(summary)
         serializable_extracted = self._make_json_serializable(extracted)
@@ -1362,6 +1367,16 @@ class ChinesePaperFormatService:
                 lines.append("")
                 continue
             
+            if module_name in ('Table', 'Figure'):
+                from services.degree_caption_sources import report_groups
+                for _, label, school in report_groups(module_name, report):
+                    lines.append(f'  [学校条款 · {label}]')
+                    for check in school['checks'].values():
+                        status = '已跳过' if check.get('skipped') else {True: '通过', False: '未通过'}.get(check.get('ok'), '待核对')
+                        lines.append(f"    {status}：{' '.join(check['messages'])}")
+                    for source in school['sources']:
+                        lines.append(f"    依据：《{source['title']}》{source['section']}（{source['version']}）：“{source['quote']}” [{source['citation_id']}]")
+
             # Table模块：[表格检测] 和 [编号] 始终显示，失败时追加详细表格信息
             if module_name == 'Table':
                 table_det = report.get('table_detection', {})

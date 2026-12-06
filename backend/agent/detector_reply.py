@@ -8,7 +8,7 @@ from agent.decision import parse_agent_decision
 
 
 PAPER_LIMIT = "这里只能查看已保存的检测说明，不能读取论文原文片段或额外定位准确页码。"
-CHECK_LABELS = {"format_check": "格式检查", "term_check": "术语检查"}
+CHECK_LABELS = {"format_check": "格式检查", "term_check": "术语检查", "structure_check": "结构合理性检测", "numeric_check": "数值一致性检测"}
 
 
 def _format_messages(format_info):
@@ -61,6 +61,9 @@ def grounded_detector_reply(observations):
         parts.append("术语检查结果已保留。")
     if (term_info.get("runtime") or {}).get("warnings"):
         parts.append("术语结果有运行限制，请核对检测结果中的提示。")
+    for action in ('structure_check', 'numeric_check'):
+        if action in current:
+            parts.append(current[action].get('overview') or f"{CHECK_LABELS[action]}结果已保留。")
     for action in observations["failed_checks"]:
         parts.append(f"{CHECK_LABELS[action]}未成功，本轮没有重复执行。")
     if pages:

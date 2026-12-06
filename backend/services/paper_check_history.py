@@ -46,6 +46,10 @@ def _filename(value, suffix):
 
 
 def structure_requires_review(data):
+    semantic = data.get('semantic_review') or {}
+    if semantic and (semantic.get('state') != 'reviewed' or any(
+            row['status'] != 'supported' for row in semantic.get('findings', []))):
+        return True
     if (data.get('knowledge_structure') or {}).get('state') == 'review':
         return True
     if isinstance(data.get('content_alignment'), dict) and data['content_alignment'].get('state') == 'review':
@@ -55,6 +59,13 @@ def structure_requires_review(data):
     return data.get('state') == 'needs_review' or bool(data.get('warnings'))
 
 
+def numeric_requires_review(data):
+    tables = data.get('table_comparison') or {}
+    paired = (data.get('comparison', {}).get('summary', {}).get('matched') or 0)
+    return bool(data.get('sections', {}).get('omitted_count') or tables.get('notices')
+                or not (paired or tables.get('summary', {}).get('matched')))
+
+
 def _incomplete(result, kind, modules):
     data = result.get('data') or {}
     if not isinstance(data, dict) or data.get('incomplete') is True:
@@ -62,7 +73,7 @@ def _incomplete(result, kind, modules):
     if kind == 'terms':
         return _count(data.get('total_terms')) is None
     if kind == 'numeric':
-        return bool(data.get('sections', {}).get('omitted_count')) or not (data.get('comparison', {}).get('summary', {}).get('matched') or 0)
+        return numeric_requires_review(data)
     if kind == 'structure':
         return structure_requires_review(data)
     summary, results = data.get('summary') or {}, data.get('results')
@@ -85,7 +96,7 @@ def _incomplete(result, kind, modules):
 def validate_submission(payload):
     from agent.format_profiles import DEFAULT_PROFILE, ENGLISH_MODULES, ENGLISH_PROFILE, validate_profile
 
-    if not isinstance(payload, dict) or set(payload) - {'request_id', 'file_id', 'kind', 'format_profile', 'modules', 'writing_advice_id', 'checks', 'numeric_language'}:
+    if not isinstance(payload, dict) or set(payload) - {'request_id', 'file_id', 'kind', 'format_profile', 'modules', 'writing_advice_id', 'checks', 'numeric_language', 'semantic_review'}:
         raise ValueError('检测请求字段不正确。')
     request_id, file_id, kind = payload.get('request_id'), payload.get('file_id'), payload.get('kind')
     if not isinstance(request_id, str) or not REQUEST_ID.fullmatch(request_id):
@@ -110,6 +121,11 @@ def validate_submission(payload):
             or (kind != 'format' and profile == ENGLISH_PROFILE)):
         raise ValueError('请选择有效的检测模块；此选项组合仅适用于学位论文。')
     data = {'request_id': request_id, 'file_id': file_id, 'kind': kind, 'format_profile': profile, 'modules': modules}
+    if 'semantic_review' in payload:
+        if 'structure' not in chosen or type(payload['semantic_review']) is not bool:
+            raise ValueError('模型结构评审仅适用于本轮结构检测。')
+        if payload['semantic_review']:
+            data['semantic_review'] = True
     if kind == 'selection':
         data['checks'] = chosen
     if 'numeric' in chosen:
@@ -199,6 +215,13 @@ class PaperCheckHistory:
             status = 'partial'
         summary = data.get('summary') if isinstance(data.get('summary'), dict) else {}
         numbers = (data.get('comparison') or {}).get('summary') or {} if kind == 'numeric' else {}
+        if kind == 'numeric' and (data.get('table_comparison') or {}).get('summary'):
+            table_counts = data['table_comparison']['summary']
+            numbers = {k: (numbers.get(k) or 0) + (table_counts.get(k) or 0)
+                       for k in ('matched', 'exact_match', 'numeric_mismatch')}
+            numeric_passed = numbers['exact_match'] + (table_counts.get('rounded_match') or 0)
+        else:
+            numeric_passed = numbers.get('exact_match')
         structure = data.get('reasonableness')
         alignment = data.get('content_alignment') or {}
         content_review = _count((alignment.get('summary') or {}).get('review')) or 0
@@ -207,7 +230,7 @@ class PaperCheckHistory:
                             if isinstance(structure, dict) else (summary.get('matched_count'), None, summary.get('mismatch_count')))
         counts = {'format': (summary.get('total_checks'), summary.get('passed_checks'), summary.get('failed_checks')),
                   'terms': (data.get('total_terms'), None, None),
-                  'numeric': (numbers.get('matched'), numbers.get('exact_match'), numbers.get('numeric_mismatch')),
+                  'numeric': (numbers.get('matched'), numeric_passed, numbers.get('numeric_mismatch')),
                   'structure': structure_counts}
         total, passed, failed = map(_count, counts[kind])
         artifact = f"/api/agent/tasks/{row['task_id']}/artifacts/{row['file_id']}"

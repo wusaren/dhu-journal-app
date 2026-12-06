@@ -52,7 +52,7 @@ async function main() {
       try {
         await page.goto(base + '/degree-papers?role=student&view=writing', { waitUntil: 'networkidle' })
         const matches = page.getByRole('region', { name: '写作参考资料匹配', exact: true })
-        const button = matches.getByRole('button', { name: '匹配参考资料', exact: true }), title = page.getByRole('textbox', { name: '论文题目或研究主题', exact: true })
+        const button = matches.getByRole('button', { name: '匹配参考资料', exact: true }), title = page.getByRole('textbox', { name: '论文题目', exact: true })
         assert.equal(await button.isDisabled(), true)
         await title.fill('原主题')
         await button.click(); await matches.getByText('人工匹配服务暂不可用', { exact: true }).waitFor()

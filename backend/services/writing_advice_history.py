@@ -12,8 +12,10 @@ from flask import current_app
 from itsdangerous import BadData, URLSafeTimedSerializer
 
 from agent.writing_advice_contract import parse_advice, valid_outline_completion
+from services.writing_cohort_benchmarks import cohort_benchmarks
 from services.writing_requirements import validate_fields
 from agent.writing_outline_work import valid_stored_placements
+from agent.writing_chapter_layout import placement_summary
 
 
 IDENTIFIER = re.compile(r'[a-f0-9]{32}')
@@ -49,15 +51,22 @@ def _snapshot(raw_fields, result, *, preserve_legacy_stage=False):
     fields = validate_fields(raw_fields)
     required = {'advice', 'sources', 'generated_at', 'model_used', 'executed_by', 'detector_linked',
                 'requirements_saved', 'attachment_included'}
-    if (not isinstance(result, dict) or set(result) - {'outline_completion', 'work_placements'} not in (
+    if (not isinstance(result, dict) or set(result) - {'outline_completion', 'work_placements', 'cohort_scale', 'reference_structures','chapter_layout'} not in (
                 required, required | {'reviewed_reference'}, required | {'automatic_references'})
             or result['model_used'] is not True or result['executed_by'] != 'jiuwen_writing_advice'
             or any(result[key] is not False for key in ('detector_linked', 'requirements_saved', 'attachment_included'))):
         raise ValueError('Invalid guidance snapshot')
+    if 'cohort_scale' in result and ('automatic_references' not in result or
+            result['cohort_scale'] != cohort_benchmarks(fields.get('outcome_type'))):
+        raise ValueError('Invalid undergraduate benchmark snapshot')
     generated = datetime.fromisoformat(result['generated_at'].replace('Z', '+00:00'))
     if generated.tzinfo is None:
         raise ValueError('Missing guidance timestamp timezone')
     payload = {'fields': fields, 'sources': result['sources']}
+    if 'reference_structures' in result:
+        if 'automatic_references' not in result:
+            raise ValueError('Orphaned reference structures')
+        payload.update(outline_depth=3,reference_structures=result['reference_structures'])
     if 'reviewed_reference' in result:
         reference = result['reviewed_reference']
         if not _is_reviewed_reference(reference):
@@ -74,6 +83,8 @@ def _snapshot(raw_fields, result, *, preserve_legacy_stage=False):
         if any(source['content_kind'] == 'paper_reference' for source in result['sources']):
             payload['require_paper_evidence'] = True
     advice = parse_advice(result['advice'], payload)
+    if 'chapter_layout' in result and (not result['chapter_layout'] or result['chapter_layout'] != placement_summary(advice,fields)):
+        raise ValueError('Invalid chapter placement in snapshot')
     if 'work_placements' in result and (not fields.get('completed_work') or
             not valid_stored_placements(result['work_placements'], advice)):
         raise ValueError('Invalid work placements in snapshot')
@@ -162,7 +173,7 @@ class WritingAdviceHistory:
                     raise AdviceHistoryProblem(409, 'snapshot_conflict', '该生成编号已有不同内容，不会覆盖原记录。')
                 return self._public(row, True), False
             connection.execute('INSERT INTO writing_advice_history VALUES(?,?,?,?,?,?,?,?,?,?,NULL)',
-                (str(owner), identifier, fields['title'] or fields['direction'], fields['discipline'], fields['direction'],
+                (str(owner), identifier, fields['title'] or fields['direction'] or fields.get('completed_work', '').strip()[:48], fields['discipline'], fields['direction'],
                  fields.get('stage', ''), result['generated_at'], datetime.now(timezone.utc).isoformat(), encoded, digest))
             row = connection.execute('SELECT * FROM writing_advice_history WHERE owner=? AND id=?', (str(owner), identifier)).fetchone()
         return self._public(row, True), True
@@ -207,3 +218,21 @@ class WritingAdviceHistory:
                 generated_at='',saved_at='',snapshot_json=NULL,snapshot_sha256='',deleted_at=coalesce(deleted_at,?)
                 WHERE owner=? AND id=?''', (datetime.now(timezone.utc).isoformat(), str(owner), identifier))
         return True
+
+    def discussion_result(self, owner, identifier, receipt=None):
+        """Read a saved or signed unsaved version; a tombstone always takes precedence."""
+        if not isinstance(identifier, str) or not IDENTIFIER.fullmatch(identifier):
+            return None
+        with self.connect() as connection:
+            row = connection.execute('SELECT * FROM writing_advice_history WHERE owner=? AND id=?',
+                                     (str(owner), identifier)).fetchone()
+            if row:
+                return None if row['deleted_at'] is not None else self._public(row, True)['result']
+        if receipt:
+            try:
+                actual, snap = _receipt(owner, receipt)
+            except AdviceHistoryProblem:
+                return None
+            if actual == identifier:
+                return {**snap['result'], 'fields':snap['fields'], 'generation_id':actual}
+        return None

@@ -7,9 +7,9 @@ export const executionStateLabel: Record<AgentExecution['state'], string> = {
   stopping: '正在停止', cancelled: '已停止', interrupted: '执行已中断'
 }
 
+const checkLabels: Record<string, string> = { format_check: '格式检查', term_check: '术语检查', structure_check: '结构合理性检测', numeric_check: '数值一致性检测' }
 export function checkScopeLabel(checks?: string[]) {
-  const labels: Record<string, string> = { format_check: '格式检查', term_check: '术语检查' }
-  return (checks || []).map(check => labels[check]).filter(Boolean).join('、') || '未确定'
+  return (checks || []).map(check => checkLabels[check]).filter(Boolean).join('、') || '未确定'
 }
 
 export interface TaskOption { intent: string; label: string; message: string }
@@ -33,12 +33,11 @@ export function taskClarification(response: ClarificationInput | null): TaskClar
     || (!turn && slots.includes('task_type')))
   const formatProfile = turn?.format_profile || pending.format_profile
   const options = check && slots.includes('task_type') && Array.isArray(response.tool_result?.clarification_options)
-    ? response.tool_result.clarification_options.filter((item: TaskOption) => ['format_check', 'term_check', 'paper_check'].includes(item.intent)) : []
+    ? response.tool_result.clarification_options.filter((item: TaskOption) => item.intent === 'paper_check' || Object.hasOwn(checkLabels, item.intent)) : []
   const checks = pending.requested_checks || []
   return { kind: work ? 'work' : check ? 'check' : 'other',
     title: workAction === 'start_pdf_extract' ? 'PDF信息提取' : workAction === 'start_batch_format' ? '批量格式检测'
-      : check ? checks.length === 2 ? '综合检查' : checks[0] === 'format_check' ? '格式检查'
-      : checks[0] === 'term_check' ? '术语检查' : '论文检查' : '当前任务',
+      : check ? checks.length ? checkScopeLabel(checks) : '论文检查' : '当前任务',
     slots: work || !check ? slots.filter(slot => slot !== 'task_type') : slots,
     fileType: workAction === 'start_pdf_extract' || response.tool_result?.required_file_type === 'pdf' ? 'pdf' : 'docx',
     workAction, options: formatProfile === 'english_journal' ? options.filter((item: TaskOption) => item.intent === 'format_check') : options,
@@ -59,6 +58,8 @@ export function resumeTaskText(task: TaskClarification, choice?: TaskOption): st
   if (task.workAction === 'start_pdf_extract') return '论文已补充，请继续刚才的PDF论文信息提取任务。'
   if (task.workAction === 'start_batch_format') return '论文已补充，请继续刚才的批量格式检测任务。'
   if (task.kind === 'check') {
+    if (task.checks.some(key => key === 'structure_check' || key === 'numeric_check'))
+      return '论文已补充，请按前文要求执行：' + checkScopeLabel(task.checks) + '。'
     if (task.checks.length === 2) return '论文已补充，请按前文要求检查格式和术语。'
     if (task.checks[0] === 'format_check') return '论文已补充，请按前文要求只检查格式。'
     if (task.checks[0] === 'term_check') return '论文已补充，请按前文要求只检查术语。'

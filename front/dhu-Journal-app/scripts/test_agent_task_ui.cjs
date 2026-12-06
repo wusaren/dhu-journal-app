@@ -74,4 +74,11 @@ test('English resume text never silently converts a confirmed term task to forma
   assert.match(resumeTaskText(task), /术语/)
   assert.doesNotMatch(resumeTaskText(task), /只检查格式/)
 })
+test('upload for structure and numeric resumes just those checks', () => {
+  const task = taskClarification(response('check', ['file'], { clarification: {
+    task_kind: 'paper_check', requested_checks: ['structure_check', 'numeric_check'], missing_slots: ['file'] } }))
+  assert.equal(wordCheckInputStatus(task).title, '结构合理性检测、数值一致性检测')
+  assert.match(resumeTaskText(task), /结构合理性检测、数值一致性检测/)
+  assert.doesNotMatch(resumeTaskText(task), /格式|术语/)
+})
 console.log('Passed ' + count + ' task UI unit cases.')

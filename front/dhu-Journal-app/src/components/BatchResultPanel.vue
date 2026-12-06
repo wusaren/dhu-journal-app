@@ -1,6 +1,6 @@
 <template>
-  <section class="batch-results" :class="{ 'mixed-checks': hasFormat && hasTerms }" aria-label="批次论文检测结果">
-    <div class="result-heading"><div><h3>批次 #{{ job.id }} · 论文检测结果</h3><span>创建于 {{ formatBatchTime(job.created_at) }} · {{ hasFormat ? `格式阈值 ${formatRate(job.pass_threshold)}` : '仅术语检测' }}</span></div><div class="batch-result-actions"><span class="batch-state" :data-state="job.status">{{ batchState(job.status) }}</span><slot name="actions" /></div></div>
+  <section class="batch-results" :class="{ 'mixed-checks': hasFormat && (hasTerms || hasStructure) }" aria-label="批次论文检测结果">
+    <div class="result-heading"><div><h3>批次 #{{ job.id }} · 论文检测结果</h3><span>创建于 {{ formatBatchTime(job.created_at) }} · {{ hasFormat ? `格式阈值 ${formatRate(job.pass_threshold)}` : [hasTerms && '术语检测', hasStructure && '结构合理性'].filter(Boolean).join('、') }}</span></div><div class="batch-result-actions"><span class="batch-state" :data-state="job.status">{{ batchState(job.status) }}</span><slot name="actions" /></div></div>
     <div class="batch-statistics">
       <div><strong>{{ job.papers.length }}</strong><span>论文记录</span></div><div v-if="hasFormat"><strong class="success">{{ counts.thresholdPassed }}</strong><span>格式达标</span></div><div v-if="hasFormat"><strong class="revision">{{ counts.needsRevision }}</strong><span>格式低于阈值</span></div><div v-if="hasTerms"><strong class="success">{{ termCompleted }}</strong><span>术语已完成</span></div><div><strong class="danger">{{ counts.executionFailed }}</strong><span>失败或部分未完成</span></div><div><strong>{{ counts.pending }}</strong><span>待检测 / 待核对</span></div>
     </div>
@@ -12,11 +12,15 @@
       <el-table-column label="检测执行" width="105"><template #default="{ row }"><span class="paper-state" :data-state="row.check_status">{{ paperState(row.check_status) }}</span></template></el-table-column>
       <el-table-column v-if="hasFormat" label="格式通过率" width="105"><template #default="{ row }"><span :class="['rate', thresholdState(row, job.pass_threshold)]">{{ formatRate(row.pass_rate) }}</span></template></el-table-column>
       <el-table-column v-if="hasTerms" label="术语结果" min-width="175"><template #default="{ row }"><BatchTermSummary :result="row.term_check" /></template></el-table-column>
+      <el-table-column v-if="hasStructure" label="结构合理性" min-width="125"><template #default="{ row }"><el-button v-if="row.structure_check" link :loading="loadingPaper === row.id" :disabled="!job.can_discuss || !['partial','completed'].includes(row.structure_check.status)" @click="openStructure(row)">{{ row.structure_check.status === 'pending' ? '结构待检测' : row.structure_check.status === 'failed' ? '结构检查失败' : '查看结构报告' }}</el-button></template></el-table-column>
       <el-table-column label="审核与说明" min-width="160"><template #default="{ row }"><span class="review-state" :data-state="row.review_status">{{ reviewState(row.review_status) }}</span><span v-if="row.error_message" class="paper-error">{{ row.error_message }}</span></template></el-table-column>
       <el-table-column label="文件" width="170"><template #default="{ row }"><div class="paper-actions"><el-button link :icon="Document" :disabled="!row.original_path || !!downloadKey" @click="download(row, 'original')">原文</el-button><el-button link :icon="Download" :disabled="!row.report_path || !!downloadKey" @click="download(row, 'report')">报告</el-button><el-button link :icon="EditPen" :disabled="!row.annotated_path || !!downloadKey" @click="download(row, 'annotated')">批注</el-button></div></template></el-table-column>
     </el-table>
-    <div class="mobile-paper-list"><article v-for="paper in pageRows" :key="paper.id"><strong>{{ paper.original_filename }}</strong><small>{{ paper.student_name || '姓名未记录' }} · {{ paper.student_id || '学号未记录' }}</small><div class="mobile-paper-outcome"><span class="paper-state" :data-state="paper.check_status">{{ paperState(paper.check_status) }}</span><span v-if="hasFormat" :class="['rate', thresholdState(paper, job.pass_threshold)]">{{ formatRate(paper.pass_rate) }}</span><span class="review-state" :data-state="paper.review_status">{{ reviewState(paper.review_status) }}</span></div><BatchTermSummary v-if="hasTerms" :result="paper.term_check" /><p v-if="paper.error_message" class="paper-error">{{ paper.error_message }}</p><div class="paper-actions"><el-button link :icon="Document" :disabled="!paper.original_path || !!downloadKey" @click="download(paper, 'original')">原文</el-button><el-button link :icon="Download" :disabled="!paper.report_path || !!downloadKey" @click="download(paper, 'report')">报告</el-button><el-button link :icon="EditPen" :disabled="!paper.annotated_path || !!downloadKey" @click="download(paper, 'annotated')">批注</el-button></div></article><el-empty v-if="!pageRows.length" description="没有匹配的论文" :image-size="55" /></div>
+    <div class="mobile-paper-list"><article v-for="paper in pageRows" :key="paper.id"><strong>{{ paper.original_filename }}</strong><small>{{ paper.student_name || '姓名未记录' }} · {{ paper.student_id || '学号未记录' }}</small><div class="mobile-paper-outcome"><span class="paper-state" :data-state="paper.check_status">{{ paperState(paper.check_status) }}</span><span v-if="hasFormat" :class="['rate', thresholdState(paper, job.pass_threshold)]">{{ formatRate(paper.pass_rate) }}</span><span class="review-state" :data-state="paper.review_status">{{ reviewState(paper.review_status) }}</span></div><BatchTermSummary v-if="hasTerms" :result="paper.term_check" /><el-button v-if="paper.structure_check" link :loading="loadingPaper === paper.id" :disabled="!job.can_discuss || !['partial','completed'].includes(paper.structure_check.status)" @click="openStructure(paper)">{{ paper.structure_check.status === 'pending' ? '结构待检测' : paper.structure_check.status === 'failed' ? '结构检查失败' : '查看结构报告' }}</el-button><p v-if="paper.error_message" class="paper-error">{{ paper.error_message }}</p><div class="paper-actions"><el-button link :icon="Document" :disabled="!paper.original_path || !!downloadKey" @click="download(paper, 'original')">原文</el-button><el-button link :icon="Download" :disabled="!paper.report_path || !!downloadKey" @click="download(paper, 'report')">报告</el-button><el-button link :icon="EditPen" :disabled="!paper.annotated_path || !!downloadKey" @click="download(paper, 'annotated')">批注</el-button></div></article><el-empty v-if="!pageRows.length" description="没有匹配的论文" :image-size="55" /></div>
     <el-pagination v-if="filtered.length > 10" v-model:current-page="page" :total="filtered.length" :page-size="10" :pager-count="5" layout="prev, pager, next" class="result-pagination" />
+    <el-dialog v-model="structureOpen" :title="reportTitle" width="min(900px, 96vw)" append-to-body destroy-on-close>
+      <PaperStructureResult v-if="reportData" :data="reportData" />
+    </el-dialog>
   </section>
 </template>
 
@@ -24,7 +28,8 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Document, Download, EditPen, Search } from '@element-plus/icons-vue'
-import type { BatchJobDetail, PaperCheckResult } from '@/api/operatorService'
+import PaperStructureResult from './PaperStructureResult.vue'
+import { operatorService, type BatchJobDetail, type PaperCheckResult } from '@/api/operatorService'
 import { batchPaperFailed, batchResultCounts, batchState, downloadBatchArtifact, finiteRate, formatBatchTime, formatRate, paperState, reviewState, thresholdState } from '@/api/batchUi'
 import BatchTermSummary from './BatchTermSummary.vue'
 
@@ -33,13 +38,29 @@ const query = ref(''), filter = ref('all'), page = ref(1), downloadKey = ref('')
 const counts = computed(() => batchResultCounts(props.job))
 const hasFormat = computed(() => props.job.papers.some(paper => paper.review_status !== 'not_applicable'))
 const hasTerms = computed(() => props.job.papers.some(paper => paper.term_check))
+const hasStructure = computed(() => props.job.papers.some(p => p.structure_check))
+type StructureData = InstanceType<typeof PaperStructureResult>['$props']['data']
+const structureOpen = ref(false), reportData = ref<StructureData>(), reportTitle = ref('结构合理性报告'), loadingPaper = ref<number>()
+async function openStructure(paper: PaperCheckResult) {
+  const batchId = props.job.id
+  loadingPaper.value = paper.id
+  try {
+    const res = await operatorService.getPaperDetail(paper.id)
+    if (loadingPaper.value !== paper.id || batchId !== props.job.id) return
+    const result = res.paper?.details_json?.structure_check
+    if (!res.success || res.paper?.id !== paper.id || res.paper?.batch_job_id !== batchId || !result?.data) throw Error(result?.message || '本轮结构报告不可用')
+    reportTitle.value = paper.original_filename + ' · 结构合理性'
+    reportData.value = result.data as StructureData; structureOpen.value = true
+  } catch (error: any) { ElMessage.error(error.message || '未能读取结构报告') }
+  finally { if (loadingPaper.value === paper.id) loadingPaper.value = undefined }
+}
 const termCompleted = computed(() => props.job.papers.filter(paper => paper.term_check?.status === 'completed').length)
 const filtered = computed(() => props.job.papers.filter(paper => {
   const text = `${paper.original_filename} ${paper.student_id} ${paper.student_name}`.toLocaleLowerCase()
   if (!text.includes(query.value.trim().toLocaleLowerCase())) return false
   if (filter.value === 'all') return true
   if (filter.value === 'failed') return batchPaperFailed(paper)
-  if (filter.value === 'unknown') return !batchPaperFailed(paper) && paper.term_check?.status !== 'completed' && thresholdState(paper, props.job.pass_threshold) === 'unknown'
+  if (filter.value === 'unknown') return !batchPaperFailed(paper) && paper.term_check?.status !== 'completed' && paper.structure_check?.status !== 'completed' && thresholdState(paper, props.job.pass_threshold) === 'unknown'
   return thresholdState(paper, props.job.pass_threshold) === filter.value
 }))
 const pageRows = computed(() => filtered.value.slice((page.value - 1) * 10, page.value * 10))

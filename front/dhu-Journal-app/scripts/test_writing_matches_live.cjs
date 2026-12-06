@@ -26,10 +26,10 @@ async function main() {
         await page.getByPlaceholder('请输入用户名', { exact: true }).fill('acceptance_student')
         await page.getByPlaceholder('请输入密码', { exact: true }).fill('acceptance-only-password')
         await page.locator('.login-form').getByRole('button', { name: '登录', exact: true }).click()
-        await page.getByRole('heading', { name: '写作需求', exact: true }).waitFor()
+        await page.getByRole('textbox', { name: '论文题目', exact: true }).waitFor()
         if (width <= 1080 && await page.getByRole('button', { name: '收起助手', exact: true }).isVisible()) await page.getByRole('button', { name: '收起助手', exact: true }).click()
         const before = (await (await page.request.get(base + '/api/writing-requirements/draft')).json()).data
-        const title = page.getByRole('textbox', { name: '论文题目或研究主题', exact: true }), direction = page.getByRole('textbox', { name: '研究方向', exact: true }), discipline = page.getByRole('textbox', { name: '所属专业', exact: true }), requirement = page.getByRole('textbox', { name: '希望梳理的结构问题', exact: true })
+        const title = page.getByRole('textbox', { name: '论文题目', exact: true }), direction = page.getByRole('textbox', { name: '研究方向', exact: true }), discipline = page.getByRole('textbox', { name: '所属专业', exact: true }), requirement = page.getByRole('textbox', { name: '论文结构问题', exact: true })
         await title.fill('多模态视觉分割方法' + width)
         await direction.fill('视觉分割'); await discipline.fill('计算机技术'); await requirement.fill('中文摘要字数')
         const matching = page.waitForResponse(response => new URL(response.url()).pathname === '/api/writing-requirements/matches')

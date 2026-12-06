@@ -1,11 +1,12 @@
 """Validated final decisions, independent of user wording and business routing."""
 
 import json
-from typing import Literal
+from typing import Literal, get_args
 
 
 MissingSlot = Literal["file", "files", "external_processing", "task_type", "target_journal", "submission_rules", "check_result", "file_selection", "statistics_scope", "batch_id"]
-CheckAction = Literal["format_check", "term_check"]
+CheckAction = Literal["format_check", "term_check", "structure_check", "numeric_check"]
+CHECK_ACTIONS = get_args(CheckAction)
 
 DECISION_SCHEMA = {
     "type": "object",
@@ -14,13 +15,13 @@ DECISION_SCHEMA = {
         "answer": {"type": "string", "minLength": 1, "maxLength": 8000},
         "reply_kind": {"type": "string", "enum": ["conversation", "tool_result"]},
         "evidence_tools": {"type": "array", "uniqueItems": True, "items": {"type": "string", "enum": [
-            "format_check", "term_check", "statistics", "get_last_result", "get_paper_guidance",
+            *CHECK_ACTIONS, "statistics", "get_last_result", "get_paper_guidance",
             "get_result_details", "get_format_rules", "search_paper_knowledge", "list_batches", "get_batch_analysis", "export_batch_report",
             "start_batch_format", "start_pdf_extract", "get_work_status", "cancel_work"]}},
         "missing_slots": {"type": "array", "uniqueItems": True, "items": {"type": "string", "enum": [
             "file", "files", "external_processing", "task_type", "target_journal", "submission_rules", "check_result", "file_selection", "statistics_scope", "batch_id"]}},
         "requested_checks": {"type": "array", "uniqueItems": True,
-                             "items": {"type": "string", "enum": ["format_check", "term_check"]}},
+                             "items": {"type": "string", "enum": list(CHECK_ACTIONS)}},
     },
     "required": ["action", "answer", "reply_kind", "evidence_tools", "missing_slots", "requested_checks"],
     "additionalProperties": False,

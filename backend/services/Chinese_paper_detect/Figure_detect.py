@@ -686,7 +686,7 @@ def check_figure_reference(doc, caption_info, pic_index, tpl):
     
     return report
 
-def check_caption_format(caption_info, tpl):
+def check_caption_format(caption_info, tpl, school_typography=False):
     """
     检查图片标题的格式（支持中英文）
     返回：{'ok': bool, 'messages': []}
@@ -708,7 +708,7 @@ def check_caption_format(caption_info, tpl):
     actual_size, actual_font_ascii, actual_font_eastasia, actual_bold, actual_italic, actual_line_spacing = detect_font_for_run(main_run, paragraph)
     
     # 检查字体大小
-    if not should_skip_check('font_size'):
+    if not school_typography and not should_skip_check('font_size'):
         expected_size = expected_format.get('font_size_pt', 10.5)
         if abs(actual_size - expected_size) > 0.5:
             report['ok'] = False
@@ -718,7 +718,7 @@ def check_caption_format(caption_info, tpl):
             report['messages'].append(f"{msg}（期望：{expected_size_name}，实际：{actual_size_name}）")
     
     # 检查字体名称（根据语言类型）
-    if not should_skip_check('font_name'):
+    if not school_typography and not should_skip_check('font_name'):
         if language == 'chinese':
             expected_font = expected_format.get('font_name_chinese', '宋体')
             if expected_font.lower() not in (actual_font_eastasia or '').lower():
@@ -733,7 +733,7 @@ def check_caption_format(caption_info, tpl):
                 report['messages'].append(f"{msg}（当前：{actual_font_ascii}）")
     
     # 检查加粗
-    if not should_skip_check('bold') and 'bold' in expected_format:
+    if not school_typography and not should_skip_check('bold') and 'bold' in expected_format:
         expected_bold = expected_format.get('bold', False)
         if actual_bold != expected_bold:
             report['ok'] = False
@@ -759,7 +759,7 @@ def check_caption_format(caption_info, tpl):
             report['messages'].append(f"{msg}（期望：{expected_spacing_name}，实际：{actual_spacing_name}）")
     
     # 检查对齐方式
-    if not should_skip_check('alignment') and expected_format.get('alignment') == 'center':
+    if not school_typography and not should_skip_check('alignment') and expected_format.get('alignment') == 'center':
         actual_alignment = detect_paragraph_alignment(paragraph)
         alignment_names = {
             0: '左对齐',
@@ -825,7 +825,8 @@ def check_figure_numbering(captions, tpl):
     
     return report
 
-def check_doc_with_template(doc_path, template_identifier="Figure", enable_content_check=True, api_key=None,skip_checks=None):
+def check_doc_with_template(doc_path, template_identifier="Figure", enable_content_check=True, api_key=None,skip_checks=None,
+                            school_position_check=None):
     """
     使用指定的模板检测文档中的图片格式
     
@@ -882,9 +883,9 @@ def check_doc_with_template(doc_path, template_identifier="Figure", enable_conte
     # 0. 查找"摘要"位置，只检测摘要之后的图片（优先使用 Abstract_detect 模块的方法）
     abstract_index = find_abstract_position(doc, tpl)
     if abstract_index is not None:
-        print(f"✓ 找到摘要位置：段落索引 {abstract_index}，将只检测该位置之后的图片")
+        print(f"找到摘要位置：段落索引 {abstract_index}，将只检测该位置之后的图片")
     else:
-        print(f"⚠ 未找到摘要字段，将检测文档中的所有图片")
+        print("未找到摘要字段，将检测文档中的所有图片")
     
     # 1. 找出所有包含图片的段落（按文档顺序），但只保留摘要之后的图片
     picture_paragraphs = []
@@ -900,6 +901,12 @@ def check_doc_with_template(doc_path, template_identifier="Figure", enable_conte
                 # 摘要之前的图片被忽略
                 print(f"  忽略摘要之前的图片（段落索引 {idx}）")
     
+    school_captions = set()
+    if school_position_check is not None and 'caption_position' not in (skip_checks or ()):
+        from services.degree_caption_typography import evaluate
+        report['school_figure_rule'] = school_position_check(picture_paragraphs)
+        report['school_caption_typography'], school_captions = evaluate(doc, report['school_figure_rule'], '图题', skip_checks)
+
     if not picture_paragraphs:
         report['overall']['ok'] = False
         report['overall']['messages'].append('文档中未找到任何图片')
@@ -1036,7 +1043,7 @@ def check_doc_with_template(doc_path, template_identifier="Figure", enable_conte
             figure_report['caption_info'] = caption_found
             
             # 2.2 检查标题格式
-            format_result = check_caption_format(caption_found, tpl)
+            format_result = check_caption_format(caption_found, tpl, caption_found['paragraph_index'] in school_captions)
             figure_report['format_check'] = format_result
             if not format_result['ok']:
                 report['overall']['ok'] = False

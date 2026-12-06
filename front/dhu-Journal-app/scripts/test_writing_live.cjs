@@ -27,7 +27,7 @@ async function main() {
     await page.getByPlaceholder('请输入用户名', { exact: true }).fill(username)
     await page.getByPlaceholder('请输入密码', { exact: true }).fill('acceptance-only-password')
     await page.locator('.login-form').getByRole('button', { name: '登录', exact: true }).click()
-    await page.getByRole('heading', { name: '写作需求', exact: true }).waitFor()
+    await page.getByRole('textbox', { name: '论文题目', exact: true }).waitFor()
     await page.waitForFunction(() => !document.querySelector('.writing-main')?.getAttribute('aria-busy')?.includes('true'))
     return { page, context }
   }
@@ -35,8 +35,8 @@ async function main() {
     for (const width of [1440, 1024, 390, 320]) {
       const { page, context } = await setup(width)
       try {
-        const title = page.getByRole('textbox', { name: '论文题目或研究主题', exact: true })
-        const requirements = page.getByRole('textbox', { name: '希望梳理的结构问题', exact: true })
+        const title = page.getByRole('textbox', { name: '论文题目', exact: true })
+        const requirements = page.getByRole('textbox', { name: '论文结构问题', exact: true })
         await page.evaluate(() => {
           const user = JSON.parse(localStorage.getItem('user'))
           localStorage.setItem(`thesis-workspace:v1:${user.id}:draft`, JSON.stringify({ title: '人工旧版本机草稿', requirements: '原有草稿不自动提交', stage: 'proposal', attachmentName: '旧附件.docx', savedAt: '2026-11-14T12:00:00Z' }))
@@ -62,7 +62,7 @@ async function main() {
         await extracted.waitFor()
         assert.ok((await extracted.inputValue()).includes('章节组织\t研究背景、设计与验证'))
         await extracted.fill('人工确认：研究背景、系统设计和实验验证。')
-        await preview.getByRole('button', { name: '填入结构问题', exact: true }).click()
+        await preview.getByRole('button', { name: '填入论文结构问题', exact: true }).click()
         await page.locator('.el-message-box').getByRole('button', { name: '替换文字', exact: true }).click()
         await preview.waitFor({ state: 'hidden' })
         assert.equal(await requirements.inputValue(), '人工确认：研究背景、系统设计和实验验证。')

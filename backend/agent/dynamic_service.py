@@ -125,18 +125,85 @@ def handle_dynamic_chat(service, user, role, message, files, page_context, reque
     except RequestConflict as exc:
         return service._response(role, "unknown", 0.0, False, str(exc), routed_by="request_conflict")
     external_reference = page_context.get("external_history_reference")
+    report = (page_context.get('workspace') or {}).get('report_run')
+    advice = (page_context.get('workspace') or {}).get('advice_id')
+    workspace = page_context.get('workspace') or {}
+    batch_preview = workspace.get('batch_queue') is not None and workspace.get('area') == '批量检测'
+    batch_result = workspace.get('batch_result_id')
+    knowledge_paper = workspace.get('knowledge_paper')
+    reference_only = bool(external_reference or report or advice or batch_preview or batch_result or knowledge_paper)
     if not claimed:
         snapshot = reconcile_agent_request(store, service, user.id, role, store.get_task(task_id, user.id))
         response = task_response(service, role, snapshot)
-        if response.get("task_id") and not external_reference:
+        if response.get("task_id") and not reference_only:
             restore_task_session(service, user.id, snapshot, response)
         return response
-    if not external_reference:
+    if not reference_only:
         _isolate_user_session(user.id)
         session["agent_latest_task_id"] = task_id
         session.pop("agent_file_selection_changed", None)
     try:
-        if external_reference:
+        if knowledge_paper:
+            from agent.knowledge_paper_reader import explain
+            try:
+                answer, sources = explain(user.id, knowledge_paper, message)
+                ok = True
+            except (ValueError, PermissionError, FileNotFoundError):
+                ok, answer, sources = False, '这篇论文不可访问或原文版本已变化，请重新打开。未读取其他论文。', []
+            response = service._response(role, 'result_followup', 1.0, ok, answer,
+                                         tool_result={'evidence_sources':sources}, routed_by='knowledge_paper_read')
+            response.update(status='completed' if ok else 'unavailable', knowledge_paper=knowledge_paper)
+        elif batch_result:
+            from services.agent_batch_service import explain_saved_batch
+            try:
+                if 'batch_check' not in allowed_intents(role):
+                    raise PermissionError('仅教务秘书可解读本人的批次。')
+                answer = explain_saved_batch(user.id, batch_result, message)
+                ok = True
+            except (PermissionError, ValueError) as exc:
+                ok, answer = False, str(exc)
+            response = service._response(role, 'result_followup', 1.0, ok, answer, routed_by='batch_result_read')
+            response.update(status='completed' if ok else 'unavailable', batch_result_id=batch_result)
+        elif batch_preview:
+            from agent.batch_workspace import explain
+            allowed = 'batch_check' in allowed_intents(role)
+            answer = explain(workspace, message, lambda data: _call_core('/batch-page-question', data, 17)) if allowed else '仅教务秘书可核对批次。'
+            response = service._response(role, 'general_chat', 1.0, allowed, answer, routed_by='batch_workspace_read')
+            response['status'] = 'completed' if allowed else 'blocked'
+        elif advice:
+            from flask import g
+            from agent.conversations import ConversationStore
+            from agent.writing_advice_reader import explain
+            from services.writing_advice_history import WritingAdviceHistory
+            snapshot = WritingAdviceHistory().discussion_result(user.fs_uniquifier, advice, getattr(g,'writing_discussion_receipt',None))
+            prior = ConversationStore().last_advice_chapters(user.id, role, page_context['conversation_id'], advice) if page_context.get('conversation_id') else []
+            reading = explain(snapshot, advice, message, prior, lambda data: _call_core('/writing-advice-question', data, 45))
+            response = service._response(role, 'result_followup', 1.0, reading.ok, reading.answer, routed_by='writing_advice_read')
+            response.update(status='completed' if reading.ok else 'unavailable', advice_focus={
+                'version': advice, 'chapters': reading.focus_chapters, 'displayed_chapters': reading.displayed_chapters})
+        elif report:
+            from services.paper_check_history import PaperCheckHistory
+            structure = report.endswith('-structure')
+            cursor = None
+            if 'format_check' not in allowed_intents(role):
+                ok, answer = False, '当前账号没有检测历史访问权限。'
+            elif structure:
+                from agent.structure_report_reader import explain_report
+                ok, answer = explain_report(user.id, report, message, PaperCheckHistory().result,
+                                            lambda data: _call_core('/structure-report-question', data, 45))
+            else:
+                from agent.single_report_reader import asks_for_remainder, explain
+                prior = None
+                if report.endswith('-format') and page_context.get('conversation_id') and asks_for_remainder(message):
+                    from agent.conversations import ConversationStore
+                    prior = ConversationStore().last_format_page(user.id, role, page_context['conversation_id'], report)
+                ok, answer, cursor = explain(user.id, report, message, PaperCheckHistory().result, prior)
+            response = service._response(role, 'result_followup', 1.0, ok, answer, routed_by='structure_report_read' if structure else 'single_report_read')
+            response['report_run'] = report
+            if cursor is not None:
+                response['format_page'] = cursor
+            response['status'] = 'completed' if ok else 'unavailable'
+        elif external_reference:
             response = _read_external_result(service, user.id, role, message, external_reference)
         else:
             response = _handle_dynamic_task(service, user, role, message, files, page_context,
@@ -148,12 +215,12 @@ def handle_dynamic_chat(service, user, role, message, files, page_context, reque
                                      routed_by="task_uncertain")
         response["status"] = "uncertain"
     response.update({"task_id": task_id, "request_id": request_id})
-    if external_reference:
+    if reference_only:
         response["read_only_reference"] = True
     response.setdefault("status", "awaiting_input" if response["intent"] == "clarification" else "completed")
     if response.get("reply_error_code") or response.get("status") in {"uncertain", "partial", "awaiting_input", "unavailable", "blocked"}:
         snapshot = store.get_task(task_id, user.id) if response["status"] in {"uncertain", "partial"} else None
-        if snapshot and not response.get("execution") and not external_reference:
+        if snapshot and not response.get("execution") and not reference_only:
             add_reply_execution(response, snapshot)
         diagnostic = execution_diagnostic(response, snapshot)
         if diagnostic:
@@ -161,7 +228,7 @@ def handle_dynamic_chat(service, user, role, message, files, page_context, reque
         if snapshot and snapshot["tools"]:
             response["tool_statuses"] = journal_tool_statuses(snapshot, response["status"])
     saved = store.finish_request(task_id, user.id, response)
-    if saved is not response or external_reference:
+    if saved is not response or reference_only:
         if saved is not response:
             diagnostic = execution_diagnostic(saved)
             if diagnostic:
@@ -331,7 +398,7 @@ def _handle_dynamic_task(service, user, role, message, files, page_context, task
     try:
         if uploads:
             profile = (session.get('agent_dynamic_pending_task') or {}).get('format_profile') or page_context.get('format_profile')
-            record = save_format_file(uploads[0], format_profile=profile or 'master_thesis')
+            record = save_format_file(uploads[0], format_profile=profile or 'master_thesis', owner=getattr(user, 'fs_uniquifier', None))
             active_file = set_current_file(session, record, "current_upload")
         elif file_selection is not None and not selected_pdf:
             selected_id = file_selection["file_id"]
@@ -566,7 +633,9 @@ def _handle_dynamic_task(service, user, role, message, files, page_context, task
     if (status == "awaiting_input" and "task_type" in (clarification or {}).get("missing_slots", [])
             and (clarification or {}).get('task_kind') != 'work'
             and (result.get('turn_state') or {}).get('kind') not in {'work', 'batch', 'other', 'conversation', 'result_followup'}):
-        tool_result["clarification_options"] = CLARIFICATION_OPTIONS
+        tool_result["clarification_options"] = [*CLARIFICATION_OPTIONS,
+            {"intent": "structure_check", "label": "结构合理性检测", "message": "只检查论文结构合理性。"},
+            {"intent": "numeric_check", "label": "数值一致性检测", "message": "只核对论文数值一致性。"}]
     else:
         tool_result.pop('clarification_options', None)
 
@@ -640,7 +709,7 @@ def task_response(service, role, snapshot):
             results["data"] = statistics.get("data") or {}
         if snapshot["file"]:
             results.update(snapshot["file"])
-        intent = "paper_check" if len(CHECK_TOOLS & results.keys()) == 2 else next(iter(CHECK_TOOLS & results.keys()), "unknown")
+        intent = "paper_check" if len(CHECK_TOOLS & results.keys()) > 1 else next(iter(CHECK_TOOLS & results.keys()), "unknown")
         if statistics and intent == "unknown":
             intent = "statistics"
         response = service._response(role, intent, 0.0, False,

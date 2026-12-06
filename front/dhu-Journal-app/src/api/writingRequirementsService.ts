@@ -82,6 +82,7 @@ export interface WritingAdviceSource extends KnowledgeExcerpt {
   excerpt_truncated: boolean; content_kind: string; version_status: string
 }
 export interface WritingAdvicePreview {
+  reference_structures?: { title: string; headings: string[]; notes: string[]; truncated: boolean }[]
   preview_token: string; fields: WritingFields; sources: WritingAdviceSource[]; expires_in: number
   model_used: false; embedding_used?: boolean; attachment_included: false
   retrieval_mode?: 'local' | 'hybrid' | 'reviewed' | 'research'; retrieval_reason?: string
@@ -100,6 +101,10 @@ export interface WritingAdvice {
   questions: string[]
 }
 export interface WritingAdviceResult {
+  chapter_layout?: { algorithm: number[]; platform: number[]; mode: '同章' | '分章' | '待核对' }
+  reference_structures?: { title: string; headings: string[]; notes: string[]; truncated: boolean }[]
+  cohort_scale?: { version: 1; samples_per_type: number; groups: { outcome: 'application' | 'algorithm' | 'hybrid'
+    pages: [number, number]; references: [number, number]; example: { pages: number; total: number; zh: number; en: number } }[] }
   advice: WritingAdvice; sources: WritingAdviceSource[]; generated_at: string; model_used: true
   executed_by: string; detector_linked: false; requirements_saved: false; attachment_included: false
   reviewed_reference?: ReviewedWritingReference

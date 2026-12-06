@@ -415,6 +415,15 @@ def parse_issues_from_reports(all_reports):
             logger.warning(f"parse_issues_from_reports: 跳过模块 {module_name}（有错误标记）")
             continue
         
+        if module_name in ('Figure', 'Table'):
+            from services.degree_caption_sources import report_groups
+            for detail, _, school in report_groups(module_name, report):
+                for check in school['checks'].values():
+                    if check.get('ok') is False and type(check.get('caption_paragraph_index')) is int:
+                        issues.append({'module': module_name, 'section': detail,
+                                       'locate_method': 'body_paragraph_index', 'locate_data': check['caption_paragraph_index'],
+                                       'messages': [*check['messages'], check['suggestion'],
+                                                    *[f"《{s['title']}》{s['section']}：{s['quote']}" for s in school['sources']]]})
         # 为不同模块设计定位策略
         if module_name == 'Title':
             logger.info(f"parse_issues_from_reports: 开始处理 Title 模块，report keys: {list(report.keys()) if isinstance(report, dict) else 'not a dict'}")
@@ -1384,6 +1393,8 @@ def add_all_comments(doc_path, copy_path, issues_list):
                             break
                     if not paragraph and cfg.get("title_regex"):
                         paragraph = find_paragraph_by_regex(doc, cfg["title_regex"], re.IGNORECASE)
+            elif locate_method == 'body_paragraph_index':
+                paragraph = find_paragraph_by_index(doc, locate_data, skip_empty=False)
             elif locate_method == 'index':
                 # 判断是否需要跳过空行
                 # 单位段落、Content标题格式批注、TOC格式批注、Figure批注和Title批注都不应该跳过空行（使用实际索引）
@@ -1422,19 +1433,18 @@ def add_all_comments(doc_path, copy_path, issues_list):
                 # 添加批注
                 if add_comment_to_paragraph(doc, paragraph, comment_text.strip()):
                     comment_count += 1
-                    print(f"  ✓ 已添加批注: {module_name}-{section_name}")
+                    logger.debug("已添加批注: %s-%s", module_name, section_name)
             else:
-                print(f"  ✗ 无法定位段落: {module_name}-{section_name} (方法:{locate_method}, 数据:{locate_data})")
+                logger.debug("无法定位段落: %s-%s (方法:%s)", module_name, section_name, locate_method)
         
         # 保存文档
         doc.save(copy_path)
-        print(f"\n✓ 成功添加 {comment_count} 个批注")
-        print(f"✓ 批注文档已保存: {copy_path}")
+        logger.info("已保存批注文档，共添加 %d 个批注", comment_count)
         
         return comment_count
     
-    except Exception as e:
-        print(f"\n✗ 添加批注过程出错: {e}")
+    except Exception:
+        logger.exception("添加批注过程出错")
         return 0
 
 

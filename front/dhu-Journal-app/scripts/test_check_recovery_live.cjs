@@ -32,7 +32,7 @@ async function main() {
         await page.getByPlaceholder('请输入用户名', { exact: true }).fill('acceptance_student')
         await page.getByPlaceholder('请输入密码', { exact: true }).fill('acceptance-only-password')
         await page.locator('.login-form').getByRole('button', { name: '登录', exact: true }).click()
-        await page.getByRole('heading', { name: '写作需求', exact: true }).waitFor()
+        await page.getByRole('textbox', { name: '论文题目', exact: true }).waitFor()
         if (width <= 1080 && await page.getByRole('button', { name: '收起助手', exact: true }).isVisible()) await page.getByRole('button', { name: '收起助手', exact: true }).click()
         await page.getByRole('navigation', { name: '学位论文功能', exact: true }).getByRole('button', { name: '论文检测', exact: true }).click()
         await detector.locator('input[type=file]').setInputFiles(path.join(output, 'samples', paper))

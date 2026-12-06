@@ -141,6 +141,47 @@ def chat():
     if not isinstance(message, str) or not isinstance(page_context, dict):
         return jsonify({"success": False, "message": "消息和页面上下文格式不正确。"}), 400
     page_context.pop('paper_task_id', None)
+    if 'workspace' in page_context:
+        from agent.task_context import workspace_snapshot
+        raw_workspace = page_context.pop('workspace')
+        snapshot = workspace_snapshot(raw_workspace)
+        if isinstance(raw_workspace, dict) and (set(raw_workspace) & {'report_run','advice_id','advice_receipt','knowledge_paper'}
+                or raw_workspace.get('phase') in ('解读结构报告','解读本轮报告','解读写作建议','解读参考论文')):
+            targets = set(raw_workspace) & {'report_run','advice_id','knowledge_paper'}
+            if len(targets) != 1 or not targets.issubset(snapshot or {}) or set(raw_workspace) & {'batch_queue', 'batch_result_id'}:
+                return jsonify(success=False, message='解读对象无效，请重新打开原结果。'), 400
+            if 'advice_receipt' in raw_workspace:
+                from flask import g
+                from services.writing_advice_history import MAX_RECEIPT
+                token = raw_workspace['advice_receipt']
+                if 'advice_id' not in targets or not isinstance(token, str) or len(token) > MAX_RECEIPT:
+                    return jsonify(success=False, message='写作建议凭证无效。'), 400
+                g.writing_discussion_receipt = token
+            if files or file_selection is not None or paper_task_id is not None or history_reference is not None:
+                return jsonify(success=False, message='解读是只读操作，不能同时提交其他论文或待办。'), 400
+            if os.getenv('AGENT_MODE', 'react').lower() != 'react':
+                return jsonify(success=False, message='当前助手模式不支持只读解读。'), 409
+        if isinstance(raw_workspace, dict) and ('batch_result_id' in raw_workspace or raw_workspace.get('phase') == '解读批次结果'):
+            from agent.role_policy import normalize_role, SECRETARY_ROLE
+            if normalize_role(role.name for role in current_user.roles) != SECRETARY_ROLE:
+                return jsonify(success=False, message='仅教务秘书可解读本人的批次。'), 403
+            if ('batch_result_id' not in (snapshot or {}) or
+                    set(raw_workspace) & {'batch_queue', 'report_run', 'advice_id', 'advice_receipt'} or files or
+                    any(x is not None for x in (file_selection, paper_task_id, history_reference))):
+                return jsonify(success=False, message='请选择一个已保存的批次，不能同时提交其他任务。'), 400
+            if os.getenv('AGENT_MODE', 'react').lower() != 'react':
+                return jsonify(success=False, message='当前助手模式不支持只读解读。'), 409
+        elif isinstance(raw_workspace, dict) and ('batch_queue' in raw_workspace or
+                raw_workspace.get('area') == '批量检测' and raw_workspace.get('phase') != '批次历史'):
+            from agent.role_policy import normalize_role, SECRETARY_ROLE
+            if normalize_role(role.name for role in current_user.roles) != SECRETARY_ROLE:
+                return jsonify(success=False, message='仅教务秘书可核对批量检测配置。'), 403
+            if 'batch_queue' not in (snapshot or {}) or files or any(x is not None for x in (file_selection, paper_task_id, history_reference)):
+                return jsonify(success=False, message='批次清单不可用或与其他任务冲突，请重新核对页面。本轮未提交。'), 400
+            if os.getenv('AGENT_MODE', 'react').lower() != 'react':
+                return jsonify(success=False, message='当前助手模式不支持核对批次。本轮未提交。'), 409
+        if snapshot:
+            page_context['workspace'] = snapshot
     page_context.pop('external_history_reference', None)
     if paper_task_id is not None:
         if not conversation_id or not isinstance(paper_task_id, str) or not re.fullmatch(r'[a-f0-9]{8}', paper_task_id):
@@ -515,7 +556,7 @@ def internal_dynamic_tool():
             checks = data.get("requested_checks")
             context = grant["plan_context"]
             carried = context.get("carried") or {}
-            if (not isinstance(checks, list) or not checks or len(checks) > 2
+            if (not isinstance(checks, list) or not checks or len(checks) > len(CHECK_TOOLS)
                     or not all(isinstance(name, str) for name in checks) or len(set(checks)) != len(checks)
                     or not set(checks) <= (CHECK_TOOLS & allowed_intents(grant["role"]))
                     or not set(checks) <= (set(grant.get("check_actions", CHECK_TOOLS)) | carried.keys())
@@ -545,7 +586,10 @@ def internal_dynamic_tool():
             except ValueError as exc:
                 return {'success': False, 'message': str(exc)}
             return run_format_check(file_record, profile) if profile else run_format_check(file_record)
-        return run_term_check(file_record)
+        if action == 'term_check':
+            return run_term_check(file_record)
+        from services.document_check_tools import run_agent_document_check
+        return run_agent_document_check(action, file_record, AgentTaskStore(), grant['user_id'], data.get('format_profile'))
 
     result = AgentTaskStore().execute_tool_once(task_id, grant["user_id"], action, file_id, execute, plan=plan)
     return jsonify(result)

@@ -7,7 +7,7 @@
         <h3>{{ detail.title }}</h3>
         <dl><div><dt>章节</dt><dd>{{ detail.section }}</dd></div><div><dt>来源</dt><dd>{{ detail.source }}</dd></div><div><dt>版本</dt><dd>{{ detail.version }}</dd></div></dl>
         <pre>{{ detail.excerpt }}</pre>
-        <footer><code>[{{ detail.citation_id }}]</code><el-button :icon="Download" @click="download">下载原件</el-button></footer>
+        <footer><code>[{{ detail.citation_id }}]</code><small v-if="detail.downloadable === false">原件未开放下载</small><el-button v-else :icon="Download" @click="download">下载原件</el-button></footer>
       </template>
     </div>
   </el-drawer>

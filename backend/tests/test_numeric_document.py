@@ -34,6 +34,50 @@ def paper_docx():
 
 
 class NumericDocumentTests(unittest.TestCase):
+    def test_table_caption_context_excludes_other_tables_and_sections(self):
+        doc=Document()
+        doc.add_heading('2 实验结果',1)
+        doc.add_paragraph('前表的说明不应混入。')
+        doc.add_table(rows=1,cols=2)
+        doc.add_paragraph('递进式改进见表2-1。')
+        doc.add_paragraph('表2-1 各阶段模型对比')
+        doc.add_paragraph('')
+        table=doc.add_table(rows=2,cols=2)
+        for row,values in zip(table.rows,[('模型','准确率'),('甲','0.95')]):
+            for cell,value in zip(row.cells,values):
+                cell.text=value
+        doc.add_paragraph('本表数值换算依据。')
+        doc.add_heading('3 结论',1)
+        doc.add_paragraph('结论中的数字不能用作独立刻度。')
+        stream=BytesIO()
+        doc.save(stream)
+        stream.seek(0)
+        tables={}
+        _read_docx(FileStorage(stream,filename='matrix.docx'),word_tables=tables)
+        entry=tables['entries'][1]
+        self.assertEqual((entry['before'],entry['caption'],entry['after']),
+                         ('递进式改进见表2-1。','表2-1 各阶段模型对比','本表数值换算依据。'))
+
+    def test_native_tables_preserve_order_and_never_flatten_merged_cells_into_prose(self):
+        doc = Document()
+        doc.add_paragraph('摘要')
+        doc.add_paragraph('摘要文字')
+        doc.add_heading('2 结果与讨论', 1)
+        table = doc.add_table(rows=2, cols=2)
+        for row, values in zip(table.rows, [('分组', '时延（秒）'), ('轻载', '0.18')]):
+            for cell, value in zip(row.cells, values):
+                cell.text = value
+        complex_table = doc.add_table(rows=2, cols=2)
+        complex_table.cell(0, 0).merge(complex_table.cell(0, 1)).text = '合并表头'
+        stream = BytesIO()
+        doc.save(stream); stream.seek(0)
+        tables = {}
+        body = _read_docx(FileStorage(stream, filename='table.docx'), word_tables=tables)
+        self.assertNotIn('0.18', body)
+        first, second = tables['entries']
+        self.assertEqual((first['anchor'], first['table'], first['grid'][1]), (body.index('2 结果'), 1, ['轻载', '0.18']))
+        self.assertIn('notice', second)
+
     def test_extracts_paragraphs_and_headings(self):
         offsets = []
         text = _read_docx(FileStorage(BytesIO(paper_docx()), filename=PAPER_FILENAME), chapter_offsets=offsets)
@@ -41,6 +85,19 @@ class NumericDocumentTests(unittest.TestCase):
         self.assertIn("3 结果与讨论\n" + RESULTS, text)
         self.assertEqual([text[start:].split('\n', 1)[0] for start in offsets],
                          ['摘要', '1 引言', '2 材料与方法', '3 结果与讨论', '4 结论'])
+
+    def test_rectangular_metrics_preserve_empty_middle_cell_and_reject_bad_layouts(self):
+        from services.check_docx_reader import _table_grid
+        doc = Document()
+        table = doc.add_table(rows=2, cols=4)
+        for row, texts in zip(table.rows, [('方法', '准确率（%）', '召回率（%）', '时延（ms）'), ('甲','94','','35')]):
+            for cell, text in zip(row.cells, texts):
+                cell.text = text
+        self.assertEqual(_table_grid(table._tbl)['grid'][1], ['甲','94','','35'])
+        tr = table.rows[1]._tr
+        tr.remove(table.cell(1,2)._tc)
+        self.assertIn('notice', _table_grid(table._tbl))
+        self.assertIn('notice', _table_grid(doc.add_table(rows=2, cols=9)._tbl))
 
     def test_saved_directory_items_do_not_become_numeric_inputs(self):
         from tests.test_paper_structure_check import add_toc

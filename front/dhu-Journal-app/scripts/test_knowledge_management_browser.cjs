@@ -89,7 +89,7 @@ async function main() {
         assert.equal(new URL(page.url()).searchParams.get('year'), null)
         assert.equal(new URL(page.url()).searchParams.get('file_type'), null)
         assert.equal(uploads[1].title, '人工手动命名'); assert.equal(uploads[1].shared, 'false')
-        await page.keyboard.press('Escape'); await page.locator('.knowledge-preview').waitFor({ state: 'hidden' })
+        await page.getByRole('button', {name:'返回资料列表'}).click(); await page.locator('.knowledge-preview').waitFor({ state: 'hidden' })
         await catalog.getByRole('button', { name: '移除人工手动命名', exact: true }).click()
         assert.equal(await catalog.getByRole('textbox', { name: '搜索知识库', exact: true }).isDisabled(), true)
         await page.locator('.el-message-box').getByRole('button', { name: '移除', exact: true }).click()

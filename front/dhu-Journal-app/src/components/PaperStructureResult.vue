@@ -1,144 +1,92 @@
 <template>
-  <section class="structure-result" aria-label="论文结构">
-    <section v-if="data.knowledge_structure" aria-label="整体结构">
-      <h3>整体结构 · 知识库参照</h3>
-      <p>{{ data.knowledge_structure.message }}</p>
-      <ul v-if="data.knowledge_structure.findings.length" class="structure-findings">
-        <li v-for="finding in data.knowledge_structure.findings" :key="finding">{{ finding }}</li>
-      </ul>
-      <details v-for="paper in data.knowledge_structure.references" :key="paper.resource_id">
-        <summary>{{ paper.title }} · {{ paper.basis }}</summary>
-        <ul><li v-for="chapter in paper.chapters" :key="chapter.chapter">第 {{ chapter.chapter }} 章 {{ chapter.title }} · {{ chapter.location }}</li></ul>
-      </details>
-      <h4>其他结构检查</h4>
+  <section class="structure-result" aria-label="论文结构合理性报告">
+    <section aria-label="论文结构">
+      <h3><span>01</span>论文结构</h3>
+      <ol v-if="chapters.length" class="chapter-index">
+        <li v-for="(c,i) in (allChapters ? chapters : chapters.slice(0,8))" :key="i"><span v-if="c.number" class="chapter-number">{{ c.number }}</span><span>{{ c.title }}</span></li>
+      </ol>
+      <p v-else class="muted">未识别到一级章节，请核对原稿的标题样式。</p>
+      <el-button v-if="chapters.length > 8" link :aria-expanded="allChapters" @click="allChapters = !allChapters">{{ allChapters ? '收起' : '展开其余 ' + (chapters.length - 8) + ' 章' }}</el-button>
+      <small v-if="data.reasonableness?.chapters_truncated">本轮仅保存前 60 个一级标题。</small>
     </section>
-    <template v-if="data.reasonableness">
-      <div class="structure-summary">
-        <el-tag :type="data.reasonableness.state === 'no_obvious_issue' ? 'success' : 'warning'">{{ labels[data.reasonableness.state] }}</el-tag>
-        <span v-if="data.reasonableness.findings.length">复核线索 {{ data.reasonableness.findings.length }} 项</span>
-      </div>
-      <ul v-if="data.reasonableness.findings.length" class="structure-findings">
-        <li v-for="(item, index) in data.reasonableness.findings" :key="index">
-          {{ item.message }}
-          <small v-if="item.title">{{ item.title }} · 第 {{ item.paragraph }} 段</small>
-          <small v-if="item.related_title">相关标题：{{ item.related_title }} · 第 {{ item.related_paragraph }} 段</small>
+    <section aria-label="规则检查结果">
+      <h3><span>02</span>规则检查结果</h3>
+      <p class="rule-conclusion">{{ comparison }}</p>
+      <details v-for="group in ruleGroups" :key="group.label" class="rule-group">
+        <summary>{{ group.label }} <span class="count">{{ group.entries.length }} 处</span></summary>
+        <ul><li v-for="(row,i) in group.entries" :key="i"><span v-if="row.location" class="issue-location">{{ row.location }}</span>{{ row.detail }}</li></ul>
+      </details>
+      <details v-if="limits.length" class="limits"><summary>检查范围与限制</summary><ul><li v-for="w in limits" :key="w">{{ w }}</li></ul></details>
+    </section>
+    <section class="revision-overview" aria-label="结构问题与修改建议">
+      <h3><span>03</span>结构问题与修改建议</h3>
+      <p v-if="overview.conclusion" class="report-verdict">{{ overview.conclusion }}</p>
+      <ol v-else class="revision-list">
+        <li v-for="(issue,i) in overview.revisions" :key="i">
+          <small>{{ issue.location }}</small>
+          <h4>{{ issue.title }}</h4>
+          <p><span class="action-label">建议</span>{{ issue.action }}</p>
+          <details><summary>判断说明</summary><p>{{ issue.reason }}</p></details>
         </li>
-      </ul>
-      <details v-if="data.reasonableness.manual_headings?.length" class="alignment-details" open>
-        <summary>疑似未设置标题样式 · {{ data.reasonableness.manual_heading_count }} 处</summary>
-        <el-table :data="data.reasonableness.manual_headings">
-          <el-table-column label="疑似章标题" prop="title" min-width="180" />
-          <el-table-column label="正文位置" min-width="96"><template #default="{ row }">第 {{ row.paragraph }} 段</template></el-table-column>
-        </el-table>
-        <p v-if="(data.reasonableness.manual_heading_count ?? 0) > data.reasonableness.manual_headings.length">仅显示前 20 处。</p>
-      </details>
-      <details v-if="data.reasonableness.chapters.length">
-        <summary>识别到的章节</summary>
-        <el-table :data="data.reasonableness.chapters">
-          <el-table-column label="一级标题" prop="title" min-width="170" />
-          <el-table-column label="推定职能" min-width="140"><template #default="{ row }">{{ row.roles.join('、') || '未归类' }}</template></el-table-column>
-        </el-table>
-        <p v-if="data.reasonableness.chapters_truncated">仅展示前 60 个一级标题。</p>
-      </details>
-    </template>
-    <details v-if="data.content_alignment" class="alignment-details" :open="data.content_alignment.state === 'review'">
-      <summary>标题与正文匹配 <span v-if="data.content_alignment.summary.review">· {{ data.content_alignment.summary.review }} 章待复核</span></summary>
-      <p v-if="data.content_alignment.coverage" class="coverage-summary">
-        按章标题 {{ data.content_alignment.coverage.chapter_title }} 章 · 按小节标题补充 {{ data.content_alignment.coverage.subheadings }} 章 · 未能归类 {{ data.content_alignment.coverage.unclassified }} 章
-      </p>
-      <p v-if="!data.content_alignment.chapters.length">未找到可用于匹配正文的章标题或小节标题。</p>
+      </ol>
+      <p v-for="note in overview.mergeNotes" :key="note" class="muted">{{ note }}</p>
+      <small v-for="note in overview.limitations" :key="note">{{ note }}</small>
+    </section>
+    <section aria-label="相关优秀论文">
+      <h3><span>04</span>相关优秀论文</h3>
+      <p v-if="!data.knowledge_structure?.references.length" class="muted">{{ data.knowledge_structure?.message || '本轮未记录参照论文。' }}</p>
       <template v-else>
-        <p class="structure-summary">找到对应线索 {{ data.content_alignment.summary.supported }} 章 · 建议复核 {{ data.content_alignment.summary.review }} 章<span v-if="data.content_alignment.partial_count">· 部分有依据 {{ data.content_alignment.partial_count }} 章</span>· 证据不足 {{ data.content_alignment.summary.insufficient - (data.content_alignment.partial_count ?? 0) }} 章</p>
-        <ul class="alignment-chapters">
-          <li v-for="chapter in data.content_alignment.chapters" :key="chapter.paragraph">
-            <div class="structure-summary">
-              <strong>{{ chapter.title }}</strong>
-              <el-tag :type="chapter.state === 'supported' ? 'success' : chapter.state === 'review' ? 'warning' : 'info'" effect="light" size="small">
-                {{ chapter.state === 'insufficient' && chapter.supported_roles?.length ? '部分有依据' : alignmentLabels[chapter.state] }}
-              </el-tag>
-            </div>
-            <p>{{ chapter.role_source === 'subheadings' ? '小节线索' : '章标题线索' }}：{{ chapter.expected_roles.join('、') }} · 抽查 {{ chapter.sampled_paragraphs }} 段</p>
-            <p v-if="!chapter.role_checks?.length && chapter.supported_roles?.length && chapter.state === 'insufficient'">已找到依据：{{ chapter.supported_roles.join('、') }}</p>
-            <p>{{ chapter.message }}</p>
-            <small v-if="chapter.sample_limited">本章仅抽查部分正文。</small>
-            <div v-if="chapter.role_checks?.length" class="role-checks">
-              <details v-for="role in chapter.role_checks" :key="role.role">
-                <summary><span class="role-title">
-                  {{ role.role }}
-                  <el-tag :type="role.reason === 'supported' ? 'success' : 'info'" effect="plain" size="small">
-                    {{ roleReasonLabels[role.reason] }}
-                  </el-tag>
-                </span></summary>
-                <p>{{ roleReasonDetails[role.reason] }} 检查了 {{ role.sampled_paragraphs }} 个不同正文段落。</p>
-                <ul v-if="role.sections.length" class="role-sections">
-                  <li v-for="section in role.sections" :key="section.paragraph">{{ section.title }} · 第 {{ section.paragraph }} 段</li>
-                  <li v-if="role.section_count > role.sections.length">另有 {{ role.section_count - role.sections.length }} 个相关小节</li>
-                </ul>
-                <blockquote v-for="hit in role.evidence" :key="hit.paragraph">
-                  <small><template v-if="hit.section_title">{{ hit.section_title }} · </template>第 {{ hit.paragraph }} 段 · {{ hit.cues.join('、') }}</small>
-                  {{ hit.excerpt }}
-                </blockquote>
-              </details>
-            </div>
-            <details v-if="chapter.evidence.length && (chapter.state === 'review' || !chapter.role_checks?.length)" :open="chapter.state === 'review'">
-              <summary>查看正文依据</summary>
-              <blockquote v-for="evidence in chapter.evidence" :key="evidence.paragraph">
-                <small><template v-if="evidence.section_title">{{ evidence.section_title }} · </template>第 {{ evidence.paragraph }} 段 · {{ evidence.role }} · {{ evidence.cues.join('、') }}</small>
-                {{ evidence.excerpt }}
-              </blockquote>
-            </details>
-          </li>
-        </ul>
+        <article v-for="paper in data.knowledge_structure.references" :key="paper.resource_id" class="reference-paper">
+          <ReferencePaperRow :title="paper.title" :resource-id="paper.resource_id" :sha256="paper.sha256" :citation-id="paper.chapters[0]?.citation_id" show-actions @structure="selectedPaper = paper">
+            <template #scope><small v-if="paper.scope_label">{{ paper.scope_label }}</small></template>
+          </ReferencePaperRow>
+        </article>
+        <details class="limits"><summary>参照范围说明</summary><p>{{ data.knowledge_structure.message }}</p><p v-for="finding in data.knowledge_structure.findings" :key="finding">{{ finding }}</p></details>
       </template>
-      <details v-if="data.content_alignment.unclassified_chapters?.length" class="unclassified-chapters">
-        <summary>未纳入正文匹配的章节 · {{ data.content_alignment.coverage?.unclassified ?? data.content_alignment.unclassified_chapters.length }} 章</summary>
-        <ul class="structure-findings">
-          <li v-for="chapter in data.content_alignment.unclassified_chapters" :key="chapter.paragraph">
-            {{ chapter.title }}<small>第 {{ chapter.paragraph }} 段</small>
-          </li>
-        </ul>
-      </details>
-      <p v-if="data.content_alignment.omitted || data.content_alignment.document_truncated">文档超过处理范围，未覆盖其余章节。</p>
-    </details>
-    <details :open="!data.reasonableness || data.state === 'mismatch' || Boolean(data.numbering?.unverified)">
-    <summary>目录与正文对照</summary>
-    <div class="toc-detail">
-    <div class="structure-summary">
-      <el-tag :type="data.state === 'consistent' ? 'success' : data.state === 'mismatch' ? 'danger' : 'warning'" effect="light">{{ stateLabel }}</el-tag>
-      <span>目录 {{ data.summary.toc_count }} 条 · 正文标题 {{ data.summary.heading_count }} 条 · 已对应 {{ data.summary.matched_count }} 条</span>
-      <span v-if="data.summary.mismatch_count">差异 {{ data.summary.mismatch_count }} 项</span>
-      <span v-if="data.summary.review_count">待核实 {{ data.summary.review_count }} 项</span>
-      <span v-if="data.numbering?.automatic_checked">自动编号已核对 {{ data.numbering.automatic_checked }} 条</span>
-      <span v-if="data.numbering?.unverified">编号未核对 {{ data.numbering.unverified }} 条</span>
-    </div>
-    <el-alert v-for="warning in data.warnings" :key="warning" :title="warning" type="warning" :closable="false" />
-    <el-table v-if="data.issues.length" :data="data.issues">
-      <el-table-column label="问题" min-width="125"><template #default="{ row }">{{ issues[row.code] || row.code }}</template></el-table-column>
-      <el-table-column label="目录" prop="toc" min-width="170"><template #default="{ row }">{{ row.toc || '—' }}</template></el-table-column>
-      <el-table-column label="正文" min-width="170"><template #default="{ row }">{{ row.body || '—' }}<small v-if="row.paragraph">第 {{ row.paragraph }} 段</small></template></el-table-column>
-    </el-table>
-    <p v-if="data.truncated">仅显示前 120 项问题，汇总包含其余问题。</p>
-    <p v-if="data.state === 'mismatch'">若使用自动目录，请在 Word 中更新整个目录后复检。</p>
-    </div>
-    </details>
+      <el-dialog :model-value="!!selectedPaper" title="论文结构" width="min(700px, 94vw)" append-to-body destroy-on-close @update:model-value="selectedPaper = null">
+        <div v-if="selectedPaper" class="reference-outline">
+          <h4>{{ selectedPaper.title }}</h4>
+          <p>{{ selectedPaper.scope_label }}<template v-if="selectedPaper.basis"> · {{ selectedPaper.basis }}</template></p>
+          <ol><li v-for="chapter in selectedPaper.chapters" :key="chapter.chapter">
+            第 {{ chapter.chapter }} 章 {{ chapter.title }} <small>{{ chapter.location }}</small>
+            <ul v-if="chapter.sections?.length"><li v-for="section in chapter.sections" :key="section.title">{{ section.title }} <small>{{ section.location }}</small></li></ul>
+          </li></ol>
+          <p v-if="selectedPaper.reading_tip">本稿「{{ selectedPaper.reading_tip.student_heading }}」可对照「{{ selectedPaper.reading_tip.title }}」。{{ selectedPaper.reading_tip.note }}
+            <el-button text @click="excerpt = { id: selectedPaper.reading_tip.citation_id, paper: selectedPaper.resource_id, sha: selectedPaper.sha256 }">查看参考论文出处</el-button>
+          </p>
+        </div>
+      </el-dialog>
+      <KnowledgeExcerpt v-if="excerpt" :model-value="true" :citation-id="excerpt.id" :expected-resource-id="excerpt.paper" :expected-sha256="excerpt.sha" @update:model-value="excerpt = null" />
+    </section>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import ReferencePaperRow from './ReferencePaperRow.vue'
+import KnowledgeExcerpt from './KnowledgeExcerpt.vue'
+import { chapterLabel, groupStructureRules, structureReportOverview } from '@/api/structureReportOverview'
+const excerpt = ref<{ id: string; paper: string; sha?: string } | null>(null)
+const allChapters = ref(false)
 const props = defineProps<{ data: {
+  semantic_review?: { state: string; paragraph_count: number; linked_advice: boolean; findings: Array<{
+    axis: 'arrangement' | 'validation'; topic: string; status: string; label: string; reason: string; evidence: Array<{ id: string; paragraph: number; chapter: string; section: string; text: string }>
+  }> }
   state: 'consistent' | 'mismatch' | 'needs_review'
   summary: { toc_count: number; heading_count: number; matched_count: number; mismatch_count: number; review_count?: number }
   warnings: string[]; issues: { code: string; toc?: string; body?: string; paragraph?: number }[]; truncated: boolean
   numbering?: { automatic_checked: number; unverified: number }
   knowledge_structure?: {
     state: 'aligned' | 'review' | 'insufficient'; message: string; findings: string[]
-    references: { resource_id: string; title: string; basis: string; chapters: { chapter: number; title: string; location: string }[] }[]
+    references: { resource_id: string; sha256?: string; title: string; basis: string; scope_label?: string;
+      reading_tip?: { student_heading: string; reference_chapter: number; title: string; note: string; citation_id: string } | null; chapters: {
+      chapter: number; title: string; location: string; citation_id?: string; sections?: { title: string; location: string }[]
+    }[] }[]
   }
   reasonableness?: {
     state: 'no_obvious_issue' | 'review' | 'unreadable'
     chapters: { title: string; roles: string[] }[]; chapters_truncated: boolean
-    findings: { message: string; title?: string; paragraph?: number; related_title?: string; related_paragraph?: number }[]
+    findings: { code?: string; message: string; title?: string; paragraph?: number; related_title?: string; related_paragraph?: number }[]
     manual_headings?: { title: string; paragraph: number }[]; manual_heading_count?: number
   }
   content_alignment?: {
@@ -158,44 +106,47 @@ type RoleReason = 'supported' | 'no_sample' | 'limited_sample' | 'no_cues' | 'we
 type BodyEvidence = { paragraph: number; role: string; cues: string[]; excerpt: string; section_title?: string }
 type RoleCheck = { role: string; reason: RoleReason; sampled_paragraphs: number; evidence: BodyEvidence[];
   sections: { title: string; paragraph: number }[]; section_count: number }
-const roleReasonLabels: Record<RoleReason, string> = {
-  supported: '有正文依据', no_sample: '无可用正文', limited_sample: '样本不足', no_cues: '未发现线索', weak_cues: '线索尚不足',
-}
-const roleReasonDetails: Record<RoleReason, string> = {
-  supported: '不同段落中的线索可以相互印证。', no_sample: '本次未在对应范围抽到可用正文。',
-  limited_sample: '对应范围内正文较短或重复，暂不能确认。',
-  no_cues: '已读到正文，但未找到与此职能对应的线索。',
-  weak_cues: '已有部分线索，但类型或来源不够多，暂不能确认。',
-}
-const labels = { no_obvious_issue: '未发现明显结构问题', review: '建议复核结构', unreadable: '结构未能确认' }
-const alignmentLabels = { supported: '有对应线索', review: '建议人工复核', insufficient: '证据不足' }
-const stateLabel = computed(() => ({ consistent: '目录与正文一致', mismatch: '发现目录差异', needs_review: '待核对' })[props.data.state])
-const issues: Record<string, string> = {
-  not_in_body: '正文缺少对应标题', not_in_toc: '目录缺项', ambiguous_match: '标题对应不明确',
-  duplicate_toc: '目录条目重复', title_mismatch: '标题不一致', number_mismatch: '编号不一致',
-  level_mismatch: '层级不一致', order_mismatch: '顺序不一致',
-  body_heading_unstyled: '疑似未设标题样式', unconfirmed_body_heading: '正文标题待核对',
-}
+type Paper = NonNullable<typeof props.data.knowledge_structure>['references'][number]
+const selectedPaper = ref<Paper | null>(null)
+const chapters = computed(() => (props.data.reasonableness?.chapters ?? []).map(c => chapterLabel(c.title)))
+const ruleGroups = computed(() => groupStructureRules(props.data))
+const limits = computed(() => [...new Set([...(props.data.warnings ?? []),
+  ...(props.data.reasonableness?.findings.filter(f => f.code === 'partial' || f.code === 'unreadable').map(f => f.message) ?? []),
+  ...(props.data.numbering?.unverified ? [props.data.numbering.unverified + ' 个自动编号未核对。'] : []),
+  ...(props.data.truncated ? ['仅列出本轮已保存的差异明细。'] : []),
+])])
+const comparison = computed(() => !props.data.summary.toc_count ? '未识别到可对照的目录，无法核对目录编号。' :
+  props.data.state === 'consistent' ? '目录与正文标题一致。' : props.data.state === 'mismatch' ?
+    '目录与正文存在差异。' : '目录与正文的对应关系尚未完全确认。')
+watch(() => props.data, () => { allChapters.value = false; selectedPaper.value = null; excerpt.value = null })
+const overview = computed(() => structureReportOverview(props.data))
 </script>
 
 <style scoped>
-.structure-result { display: grid; gap: 10px; }
-.structure-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: #52616a; font-size: 13px; }
-.structure-result small { display: block; color: #687780; }
-.structure-result p { margin: 0; color: #687780; font-size: 13px; }
-.structure-result summary { cursor: pointer; padding-block: 6px; color: #425965; font-size: 14px; font-weight: 600; }
-.toc-detail { display: grid; gap: 10px; }
-.structure-findings { margin: 0; padding-left: 20px; line-height: 1.65; font-size: 14px; overflow-wrap: anywhere; }
-.structure-findings li { margin-block: 4px; }
-.alignment-details, .alignment-chapters > li, .unclassified-chapters { border-top: 1px solid #e3e8eb; }
-.structure-result .coverage-summary { margin-bottom: 6px; line-height: 1.55; }
-.alignment-chapters { list-style: none; padding: 0; margin: 6px 0 0; }
-.alignment-chapters > li { padding-block: 10px; overflow-wrap: anywhere; }
-.alignment-chapters strong { font-size: 14px; color: #314955; }
-.alignment-chapters p { margin-top: 4px; line-height: 1.55; }
-.alignment-chapters blockquote { margin: 4px 0 8px; border-left: 2px solid #b7c9c5; padding-left: 10px; color: #394e58; font-size: 13px; line-height: 1.65; }
-.role-checks { margin-top: 8px; border-top: 1px solid #e3e8eb; }
-.role-checks details + details { border-top: 1px solid #edf0f2; }
-.role-title { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
-.role-sections { margin: 4px 0 6px; padding-left: 20px; color: #52616a; font-size: 13px; line-height: 1.55; }
+.structure-result { min-width:0; color:#304451; line-height:1.55; }
+.structure-result > section { padding:15px 0; border-bottom:1px solid #e0e6e9; }
+.structure-result > section:first-child { padding-top:2px; }
+.structure-result h3 { display:flex; align-items:baseline; gap:10px; margin:0 0 10px; font-size:16px; }
+.structure-result h3 > span { color:#875564; font-size:12px; font-variant-numeric:tabular-nums; }
+.structure-result p, .structure-result li, .reference-outline { font-size:14px; overflow-wrap:anywhere; }
+.structure-result p { margin:4px 0; }
+.structure-result small, .muted, .reference-outline small { color:#61717a; }
+.chapter-index { display:grid; list-style:none; border-inline-start:2px solid #dbe4e3; margin:0; padding:0 0 0 14px; }
+.chapter-index li { display:flex; gap:14px; align-items:baseline; padding:3px 0; }
+.chapter-number { min-width:4em; color:#627580; font-variant-numeric:tabular-nums; }
+.structure-result summary { cursor:pointer; padding:5px 0; font-size:14px; }
+.rule-group { border-bottom:1px solid #e8edef; }
+.rule-group .count { color:#765361; font-size:12px; margin-inline-start:6px; white-space:nowrap; }
+.structure-result ul { margin:3px 0 8px; padding-left:1.4em; }
+.issue-location { color:#586a73; margin-inline-end:8px; }
+.limits, .revision-list details { color:#5b6b74; }
+.revision-list { list-style:none; margin:0; padding:0; }
+.revision-list > li { border-inline-start:2px solid #a26d78; padding-inline-start:12px; margin:6px 0 10px; }
+.revision-list h4 { margin:1px 0; font-size:15px; }
+.action-label { color:#6f4652; font-weight:600; margin-inline-end:6px; }
+.revision-list details p { max-width:76ch; }
+.reference-paper { border-block-start:1px solid #e5ebed; padding-block:9px; }
+.reference-outline h4 { margin:0; font-size:16px; font-weight:400; }
+.reference-outline ol { list-style:none; padding:0; }
+.reference-outline ol > li { padding:5px 0; border-bottom:1px solid #e8edef; }
 </style>

@@ -783,6 +783,38 @@ def extract_images_from_json(pages_dict: Dict[int, List[Dict[str, Any]]],
     return images
 
 
+def extract_printed_page_range(pages_dict, start_idx, end_idx) -> Tuple[Optional[int], Optional[int]]:
+    numbers = {}
+    for idx in range(start_idx, end_idx + 1):
+        for item in pages_dict.get(idx, []):
+            if item.get('type') == 'page_number':
+                text = str(item.get('text', '')).strip()
+                if re.fullmatch(r'[1-9][0-9]{0,5}', text):
+                    numbers.setdefault(idx, set()).add(int(text))
+
+    first = numbers.get(start_idx, set())
+    last = numbers.get(end_idx, set())
+    if len(first) == 1:
+        start = next(iter(first))
+        end = next(iter(last)) if len(last) == 1 else start + end_idx - start_idx
+        if end >= start:
+            return start, end
+        return None, None
+
+    # Infer the first printed page only when independent pages agree.
+    candidates = {number - (idx - start_idx) for idx, values in numbers.items() for number in values}
+    if len(candidates) == 1:
+        start = candidates.pop()
+        header_matches = any(
+            item.get('type') in ('header', 'footer') and str(item.get('text', '')).strip() == str(start)
+            for item in pages_dict.get(start_idx, [])
+        )
+        if start > 0 and (len(numbers) >= 2 or header_matches):
+            logger.info('根据论文内印刷页码校验起页: page_idx=%s, page_start=%s', start_idx, start)
+            return start, start + end_idx - start_idx
+    return None, None
+
+
 def extract_paper_info_from_json(pages_dict: Dict[int, List[Dict[str, Any]]],
                                  start_page_idx: int,
                                  end_page_idx: int,
@@ -803,7 +835,6 @@ def extract_paper_info_from_json(pages_dict: Dict[int, List[Dict[str, Any]]],
         return {}
 
     first_page_elements = pages_dict[start_page_idx]
-    last_page_elements = pages_dict.get(end_page_idx, first_page_elements)
 
     result = {
         'title': '',
@@ -838,31 +869,9 @@ def extract_paper_info_from_json(pages_dict: Dict[int, List[Dict[str, Any]]],
                 doi_found = True
                 break
 
-    # ========== 起始页 page_start（真实期刊页码）==========
-    # 论文"第一页"（page_idx=start_page_idx）上的 page_number 元素即为起始页码
-    for element in first_page_elements:
-        if element.get('type') == 'page_number':
-            page_num_str = element.get('text', '').strip()
-            try:
-                result['page_start'] = int(page_num_str)
-                logger.info(f"提取起始页码（page_start）: {result['page_start']}")
-            except ValueError:
-                logger.warning(f"无法解析起始页码: {page_num_str}")
-            break
-
-    # ========== 结束页 page_end ==========
-    page_numbers = [e for e in last_page_elements if e.get('type') == 'page_number']
-    if page_numbers:
-        last_page_num_str = page_numbers[-1].get('text', '').strip()
-        try:
-            result['page_end'] = int(last_page_num_str)
-            logger.info(f"提取结束页码（page_end）: {result['page_end']}")
-        except ValueError:
-            if result['page_start']:
-                result['page_end'] = result['page_start'] + (end_page_idx - start_page_idx)
-    else:
-        if result['page_start']:
-            result['page_end'] = result['page_start'] + (end_page_idx - start_page_idx)
+    result['page_start'], result['page_end'] = extract_printed_page_range(
+        pages_dict, start_page_idx, end_page_idx
+    )
 
     # ========== issue（期刊期号）==========
     # MinerU sometimes marks the journal header as plain text instead of header.

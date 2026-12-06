@@ -84,6 +84,7 @@ export interface AgentChatResponse {
   conversation_id?: string
   conversation_context_applied?: boolean
   read_only_reference?: boolean
+  advice_focus?: { version: string; chapters: number[]; displayed_chapters?: number[] }
   execution_diagnostic?: AgentExecutionDiagnostic
   execution?: AgentExecution
   pending_task?: AgentPendingTask | null
@@ -135,6 +136,7 @@ export interface AgentHistoryResult extends AgentHistoryReference {
 }
 
 export interface AgentPageContext {
+  workspace?: import('@/composables/usePageAssistant').WorkspaceSnapshot
   path: string
   name: string
   capability: string

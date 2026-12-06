@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 import math
 import re
 from typing import Any
+from duration_units import MS_PER_UNIT, as_ms
 
 
 PROPERTY_ALIASES = {
@@ -197,6 +198,8 @@ def compare_claims(
                 "top_candidates": top_candidates,
                 "diff": diff,
                 "relative_diff": relative_diff,
+                "diff_unit": ("ms" if strict_units and claim_a.get("unit") in MS_PER_UNIT
+                              and best_b.get("unit") in MS_PER_UNIT and diff is not None else None),
                 "message": message,
             }
         )
@@ -323,7 +326,9 @@ def _classify_pair(
 ) -> tuple[str, str, str, float | None, float | None]:
     if claim_a.get("extraction_issue") or claim_b.get("extraction_issue"):
         return "extraction_issue", "疑似提取错误", "至少一侧像是被误提取的数量，建议先人工确认。", None, None
-    if strict_units and (not claim_a.get("unit") or claim_a.get("unit") != claim_b.get("unit")
+    unit_a, unit_b = claim_a.get("unit"), claim_b.get("unit")
+    duration = strict_units and unit_a in MS_PER_UNIT and unit_b in MS_PER_UNIT
+    if strict_units and (not unit_a or (unit_a != unit_b and not duration)
                          or claim_a.get("needs_review") or claim_b.get("needs_review")):
         return "ambiguous_match", "待人工复核", "单位未核实、单位不同或声明不明确，不计算差值。", None, None
 
@@ -332,22 +337,25 @@ def _classify_pair(
     if value_a is None or value_b is None or not (math.isfinite(value_a) and math.isfinite(value_b)):
         return "ambiguous_match", "疑似对应", "两侧语义相近，但缺少可比较的标准化数值。", None, None
 
+    if duration:
+        value_a, value_b = as_ms(value_a, unit_a), as_ms(value_b, unit_b)
     delta = value_b - value_a
     if not math.isfinite(delta):
         return "ambiguous_match", "待人工复核", "差值超出可表示范围。", None, None
     diff = float(f"{delta:.12g}")
-    relative_diff = abs(delta) / abs(value_a) if value_a else (0.0 if delta == 0 else None)
+    relative_diff = float(abs(delta) / abs(value_a)) if value_a else (0.0 if delta == 0 else None)
     if relative_diff is not None and not math.isfinite(relative_diff):
         relative_diff = None
 
     if delta == 0:
-        return "exact_match", "一致", "两侧数值完全一致。", diff, relative_diff
+        message = "换算为毫秒后数值一致。" if duration and unit_a != unit_b else "两侧数值完全一致。"
+        return "exact_match", "一致", message, diff, relative_diff
 
     if abs(delta) <= abs_tolerance or (relative_diff is not None and relative_diff <= relative_tolerance):
         return (
             "near_mismatch",
             "轻微差异",
-            f"两侧疑似同一声明，但数值差异较小：B - A = {diff:g}。",
+            f"两侧疑似同一声明，但数值差异较小：B - A = {diff:g}{' ms' if duration else ''}。",
             diff,
             relative_diff,
         )
@@ -355,7 +363,7 @@ def _classify_pair(
     return (
         "numeric_mismatch",
         "数值不一致",
-        f"两侧疑似同一声明，但数值不同：B - A = {diff:g}。",
+        f"两侧疑似同一声明，但数值不同：B - A = {diff:g}{' ms' if duration else ''}。",
         diff,
         relative_diff,
     )

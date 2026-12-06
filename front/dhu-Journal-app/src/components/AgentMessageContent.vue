@@ -6,7 +6,7 @@
 import { computed } from 'vue'
 import MarkdownIt from 'markdown-it'
 
-const props = defineProps<{ text: string }>()
+const props = defineProps<{ text: string; chapterHeadings?: string[] }>()
 const markdown = new MarkdownIt({ html: false, breaks: true, linkify: false, typographer: false })
 // Model output must not execute HTML or fetch remote images.
 markdown.disable('image')
@@ -16,13 +16,21 @@ markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => 
   tokens[index]?.attrSet('rel', 'noopener noreferrer')
   return renderer.renderToken(tokens, index, options)
 }
-const rendered = computed(() => markdown.render(props.text))
+const renderText = markdown.renderer.rules.text
+markdown.renderer.rules.text = (tokens, index, options, env, renderer) => {
+  const token = tokens[index]!
+  const text = renderText ? renderText(tokens, index, options, env, renderer) : markdown.utils.escapeHtml(token.content)
+  return index === 0 && env?.chapterHeadings?.has(token.content)
+    ? `<strong class="reading-chapter">${text}</strong>` : text
+}
+const rendered = computed(() => markdown.render(props.text, { chapterHeadings: new Set(props.chapterHeadings) }))
 </script>
 
 <style scoped>
-.message-content { font-size: 14px; line-height: 1.8; overflow-wrap: anywhere; min-width: 0; }
+.message-content { font-size: 15px; line-height: 1.7; color: #293943; overflow-wrap: anywhere; min-width: 0; }
 .message-content :deep(p) { margin: 0 0 10px; }
 .message-content :deep(p:last-child) { margin-bottom: 0; }
+.message-content :deep(.reading-chapter) { font-weight: 650; color: #303f48; }
 .message-content :deep(h1), .message-content :deep(h2), .message-content :deep(h3),
 .message-content :deep(h4), .message-content :deep(h5), .message-content :deep(h6) {
   font-size: 14px; line-height: 1.6; margin: 16px 0 6px; font-weight: 600;

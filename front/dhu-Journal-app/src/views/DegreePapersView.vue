@@ -1,7 +1,7 @@
 <template>
   <div class="degree-workspace">
     <header class="workspace-heading">
-      <div><div class="workspace-breadcrumb">论文工作台 <span>/</span> 学位论文</div><h1>学位论文</h1></div>
+      <div class="workspace-breadcrumb">论文工作台 <span>/</span> 学位论文</div>
       <div class="role-switch" role="tablist" aria-label="学位论文业务视角">
         <button v-for="item in roles" :key="item.id" role="tab" aria-controls="degree-role-panel" :aria-selected="role === item.id" :class="{ active: role === item.id }" :disabled="busy" @click="selectRole(item.id)"><el-icon><component :is="item.icon" /></el-icon>{{ item.name }}</button>
       </div>

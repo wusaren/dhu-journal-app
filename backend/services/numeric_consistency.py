@@ -38,7 +38,7 @@ def _run(data):
     payload = {name: data[name] for name in (*input_keys, 'language')}
     payload['useLLM'] = data.get('useLLM', False)
     if 'paperText' in payload:
-        payload.update({name: data[name] for name in ('chapterOffsets', 'headingOffsets') if name in data})
+        payload.update({name: data[name] for name in ('chapterOffsets', 'headingOffsets', 'wordTables') if name in data})
     try:
         proc = subprocess.run(
             [sys.executable, str(WORKER)], input=json.dumps(payload, ensure_ascii=False),

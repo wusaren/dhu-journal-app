@@ -37,12 +37,18 @@ def resolve_scope(service, store, owner, role, task_id, action, proposal):
     focus_id = proposal['paper_task_id']
     checks = proposal['checks']
     profile = proposal['format_profile']
-    intent = 'paper_check' if len(checks) == 2 else checks[0]
+    intent = 'paper_check' if len(checks) > 1 else checks[0]
     plan = {'file_id': file_id, 'checks': checks, 'format_profile': profile, 'paper_task_id': focus_id,
             'goal': SCOPE_LABELS[action], 'carried': {}}
     store.bind_file(task_id, owner, file)
     for check in checks:
-        detector = (lambda: run_format_check(record, profile)) if check == 'format_check' else (lambda: run_term_check(record))
+        def detector():
+            if check == 'format_check':
+                return run_format_check(record, profile)
+            if check == 'term_check':
+                return run_term_check(record)
+            from services.document_check_tools import run_agent_document_check
+            return run_agent_document_check(check, record, store, owner, profile)
         result = store.execute_tool_once(task_id, owner, check, file_id, detector, plan=plan)
         if result.get('status') in {'uncertain', 'in_progress'}:
             break

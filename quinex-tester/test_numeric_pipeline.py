@@ -78,10 +78,30 @@ class NumericPipelineTests(unittest.TestCase):
         self.assertEqual(results, "响应时延为 140 ms。")
         self.assertEqual(details['results_headings'], ['实验结果与分析'])
 
-    def test_compares_common_computing_units_and_does_not_infer_conversions(self):
+    def test_compares_common_computing_units_and_retains_duration_evidence(self):
         result = run_local("响应时延为 120 毫秒。吞吐量为 85 QPS。", "响应时延为 125 ms。吞吐量为 90 QPS。")
         self.assertEqual([item["diff"] for item in result["comparison"]["matches"]], [5, 5])
-        self.assertEqual(run_local("响应时延为 120 毫秒。", "响应时延为 0.12 s。")["comparison"]["summary"]["matched"], 0)
+        row = run_local("响应时延为 120 毫秒。", "响应时延为 0.12 s。")["comparison"]["matches"][0]
+        self.assertEqual((row['status'], row['diff'], row['diff_unit']), ('exact_match', 0, 'ms'))
+        self.assertEqual((row['claim_a']['raw_value'], row['claim_b']['raw_value']), ('120 毫秒', '0.12 s'))
+
+    def test_duration_tolerances_and_signed_diff_are_independent_of_spelling(self):
+        for a, b, status, delta in [('1 小时', '60 分钟', 'exact_match', 0),
+                ('0.12 s', '155 ms', 'numeric_mismatch', 35),
+                ('0.155 秒', '0.12 秒', 'numeric_mismatch', -35),
+                ('1 微秒', '1100 ns', 'near_mismatch', .0001)]:
+            with self.subTest(a=a, b=b):
+                row = run_local(f'响应时延为 {a}。', f'响应时延为 {b}。')['comparison']['matches'][0]
+                self.assertEqual((row['status'], row['diff'], row['diff_unit']), (status, delta, 'ms'))
+
+    def test_duration_conversion_never_establishes_identity_or_resolves_ambiguous_units(self):
+        for a, b in [('组甲的时延为 120 ms。', '组乙的时延为 0.12 s。'),
+                     ('时延为 120 ms。时延为 0.12 s。', '时延为 120 ms。'),
+                     ('时延为 120 ms。', '时延为 0.12。'),
+                     ('指标为 120 ms·Hz。', '指标为 0.12 s·Hz。'),
+                     ('变化率为 3%。', '变化率为 3 个百分点。')]:
+            with self.subTest(a=a, b=b):
+                self.assertEqual(run_local(a, b)['comparison']['summary']['matched'], 0)
 
     def test_verified_span_and_rule_source_are_distinct(self):
         text = "强度为 450 MPa，温度为 25 ℃。"

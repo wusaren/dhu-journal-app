@@ -16,6 +16,7 @@ from flask import current_app
 from agent.knowledge_search import citation_id, search_terms
 from agent.writing_research import OUTCOME_LABELS, outcome_type
 from services.paper_reference_parser import MAX_LOCAL_PDF_CHUNKS, parse_reference
+from services.reference_structure import store_structure
 from services.knowledge_papers import (DEGREE_NOTICE_ID, PaperResources, file_hash, is_archived_reference, open_paper_entry,
                                        open_paper_resource, paper_resource, validate_paper_entry)
 
@@ -127,6 +128,13 @@ class PaperReferenceIndex:
                 document_id TEXT NOT NULL, revision INTEGER NOT NULL, sha256 TEXT NOT NULL,
                 reviewer_scope TEXT NOT NULL, outcome_type TEXT NOT NULL, evidence_ids_json TEXT NOT NULL,
                 reviewed_at TEXT NOT NULL, PRIMARY KEY(document_id,revision));
+                CREATE TABLE IF NOT EXISTS reference_structure_v1 (
+                    document_id TEXT NOT NULL, sha256 TEXT NOT NULL, outline_json TEXT NOT NULL,
+                    reading_json TEXT NOT NULL DEFAULT '[]', read_state TEXT NOT NULL DEFAULT 'pending',
+                    PRIMARY KEY(document_id,sha256));
+                CREATE TABLE IF NOT EXISTS reference_chapter_profiles_v1 (
+                    document_id TEXT NOT NULL, sha256 TEXT NOT NULL, cards_json TEXT NOT NULL,
+                    PRIMARY KEY(document_id,sha256));
                 CREATE TABLE IF NOT EXISTS reference_vectors (
                 document_id TEXT NOT NULL, citation_id TEXT NOT NULL, revision INTEGER NOT NULL,
                 model TEXT NOT NULL, dimension INTEGER NOT NULL, vector BLOB NOT NULL,
@@ -229,7 +237,7 @@ class PaperReferenceIndex:
         resource, _ = self.archive.asset(resource_id)
         return self._install_pdf(path, resource=resource)
 
-    def attach_notice_pdf(self, resource_id, path, *, authorization_ref, downloadable=False, model_excerpts=False):
+    def attach_notice_pdf(self, resource_id, path, *, authorization_ref, downloadable=False, model_excerpts=True):
         if not DEGREE_NOTICE_ID.fullmatch(resource_id):
             raise ValueError('请选择已有的中文学位论文题录。')
         if (not isinstance(authorization_ref, str) or not 3 <= len(authorization_ref.strip()) <= 300
@@ -251,7 +259,11 @@ class PaperReferenceIndex:
             raise ValueError('PDF 文件名与出版清单不一致。')
         return self._install_pdf(path, entry=entry, publication=publication)
 
-    def add_cohort_pdf(self, path, title, cohort, outcome, *, cover_review=None):
+    def add_cohort_pdf(self, path, title, cohort, outcome, *, cover_review=None, downloadable=False, authorization_ref=None):
+        if type(downloadable) is not bool or (downloadable or authorization_ref is not None) and (
+                not isinstance(authorization_ref, str) or not 3 <= len(authorization_ref.strip()) <= 300
+                or any(ord(char) < 32 for char in authorization_ref)):
+            raise ValueError('请登记本批次原件使用范围的确认记录。')
         if not isinstance(title, str) or not 2 <= len(title) <= 255 or not re.fullmatch(r'20\d{2}', cohort) or outcome not in ('理论研究','系统开发','研究＋系统'):
             raise ValueError('本科选文清单字段有误。')
         key = 'zh-degree-cohort-' + hashlib.sha256(title.encode()).hexdigest()[:12] + '-' + cohort + '-01'
@@ -271,12 +283,12 @@ class PaperReferenceIndex:
         elif any(''.join(x['title'].split()).casefold() == ''.join(title.split()).casefold() for x in self.curated_papers()):
             raise ReferenceConflict('知识库已收录同名论文，不重复导入。')
         return key, self._install_pdf(path, resource=row, cohort=True, cover_review=cover_review,
-                                      notice_permissions=('本科选文·仅本地教学检索', False, False))
+                                      notice_permissions=((authorization_ref or '本科选文·结构分析与确认后的模型参考').strip(), downloadable, True))
 
     def _install_pdf(self, path, *, resource=None, entry=None, publication=None, notice_permissions=None, cohort=False,
                      cover_review=None):
         path = Path(path).resolve()
-        local_public = bool(notice_permissions and not any(notice_permissions[1:])
+        local_public = bool(notice_permissions and not notice_permissions[1]
                             and (resource or {}).get('paper', {}).get('provenance') == 'public_local_thesis')
         max_mb = MAX_CURATED_LOCAL_PDF_MB if local_public or cohort else 20
         if path.suffix.lower() != '.pdf' or not path.is_file() or not 0 < path.stat().st_size <= max_mb * 1024 * 1024:
@@ -511,6 +523,8 @@ class PaperReferenceIndex:
                 (resource_id, ordinal, key, section, block['text']))
             db.execute('INSERT INTO reference_fts(rowid,section_terms,text_terms) VALUES(?,?,?)',
                 (cursor.lastrowid, ' '.join(search_terms(section)), ' '.join(search_terms(block['text']))))
+        if db.execute('SELECT 1 FROM reference_pdf_sources WHERE document_id=? AND sha256=?',(resource_id,digest)).fetchone():
+            store_structure(db, resource_id, digest)
 
     def update(self, owner, resource_id, payload):
         if not isinstance(payload, dict) or set(payload) != {'sha256', 'revision', 'profile'}:
@@ -564,7 +578,10 @@ class PaperReferenceIndex:
             raise ValueError('论文片段不存在。')
         resource, _ = self.source(owner, row['document_id'])
         detail = self.get(owner, row['document_id'])
-        return self.evidence({**resource, 'paper_profile': detail['profile'], 'paper_revision': detail['revision']}, row)
+        evidence = self.evidence({**resource, 'paper_profile': detail['profile'], 'paper_revision': detail['revision']}, row)
+        if (resource.get('reference_pdf') or {}).get('downloadable') is False:
+            evidence['downloadable'] = False
+        return evidence
 
     def embedding_inputs(self, owner, resource_id):
         resource, _ = self.source(owner, resource_id)

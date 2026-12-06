@@ -2,7 +2,7 @@
 import re
 from unicodedata import normalize
 
-from agent.writing_work_language import AFFIRM, INACTIVE, ROLES
+from agent.writing_work_language import AFFIRM, INACTIVE, ROLES, research_parts
 
 
 # Unlike reference ranking, a deployment does not prove that a test was run.
@@ -73,54 +73,78 @@ def _parts(text):
 
 
 def work_plan(text):
-    done, outside, other, excluded_phrases, positive = set(), set(), [], [], set()
-    for active, clause in _parts(text):
+    buckets = {s: set() for s in ('done','topics','planned','outside')}
+    other, excluded_phrases, positive = [], [], set()
+    for status, clause in research_parts(normalize('NFKC', text or '')):
         for item in COORD.split(clause):
             item = item.strip(' ：:，,。')
             if not item:
                 continue
             labels = _labels(item)
-            (done if active else outside).update(labels)
-            if active:
+            buckets[status].update(labels)
+            if status != 'outside':
                 positive.add(PREFIX.sub('', item).strip())
             else:
                 literal = NEG_SUFFIX.sub('', NEG_PREFIX.sub('', item)).strip()
                 if 3 <= len(literal) <= 80 and literal not in excluded_phrases:
                     excluded_phrases.append(literal)
-            if active and not labels:
+            if status != 'outside' and not labels:
                 subject = PREFIX.sub('', item).strip()
-                if len(subject) >= 2 and subject not in other:
-                    other.append(subject)
+                if len(subject) >= 2:
+                    if status == 'done' and subject not in other:
+                        other.append(subject)
+                    elif status != 'done':
+                        buckets[status].add(subject)
     # Different scopes of the same activity cannot be resolved from a role label.
-    ambiguous = done & outside
+    done, topics, planned, outside = (buckets[k] for k in ('done','topics','planned','outside'))
+    ambiguous = ((done | topics | planned) & outside) | (done & planned)
     return {'done': sorted(done - ambiguous), 'outside': sorted(outside - ambiguous),
+            'topics': sorted(topics - done - planned - ambiguous), 'planned': sorted(planned - ambiguous),
             'other': other, 'ambiguous': sorted(ambiguous),
             'excluded_phrases': [s for s in excluded_phrases if s not in positive and s not in outside - ambiguous]}
 
 
+def explicit_work_plan(text):
+    """An optional declaration is not a prerequisite for a research outline."""
+    if any(state != 'topics' for state, _ in research_parts(text)):
+        return work_plan(text)
+    return None
+
+
 def outline_placements(advice, plan):
-    if advice.get('schema_version') != 3 or not any(plan.values()):
+    if advice.get('schema_version') != 3 or not plan or not any(plan.values()):
         return None
     done, blocked = set(plan['done']), set(plan['outside'])
-    if done or plan['other']:
-        blocked |= HIGH_SPECIFICITY - done - set(plan['ambiguous'])
+    unconfirmed = set(plan['topics'] + plan['planned'])
+    expected = done | (set(plan['topics']) & TASKS.keys())
+    if done or unconfirmed or plan['other']:
+        blocked |= HIGH_SPECIFICITY - done - unconfirmed - set(plan['ambiguous'])
     positions, extra = {}, set()
+
+    def check_progress(text):
+        for clause in re.split(r'[。；;，,、]|但(?:是)?', text):
+            if (not CONDITIONAL.search(clause) and not INACTIVE_WORK.search(clause)
+                    and re.search(r'已(?:经)?(?:完成|开展|实现|部署|验证|取得)|(?:完成|实现|部署|开展)了|实测结果表明', clause)):
+                extra.update(_labels(clause) & (unconfirmed | blocked))
+                extra.update(s for s in unconfirmed if s in clause)
 
     def walk(rows, prefix=(), contextual=False):
         for i, node in enumerate(rows, 1):
             path = (*prefix, i)
             title = node['title']
+            check_progress(title)
             background = contextual or bool(CONTEXT.search(title))
             if not background:
                 labels = _labels(title)
                 if not (CONDITIONAL.search(title) or INACTIVE_WORK.search(title)):
                     extra.update(labels & blocked)
                     extra.update(s for s in plan['excluded_phrases'] if s.casefold() in title.casefold())
-                    literal = {s for s in plan['other'] if s.casefold() in title.casefold()}
-                    for label in (labels & done) | literal:
+                    literal = {s for s in set(plan['other']) | unconfirmed if s.casefold() in title.casefold()}
+                    for label in (labels & (done | unconfirmed)) | literal:
                         if label not in positions or len(positions[label]) < len(path):
                             positions[label] = path
             for point in node.get('points', ()):
+                check_progress(point)
                 for active, phrase in _parts(point):
                     if active and not CONDITIONAL.search(phrase) and (not background or re.search(
                             r'(?:本文|本研究|本项目|我们|本人)(?:已经|已|实际)?(?:完成|开展|实施|实现|进行)', phrase)):
@@ -129,10 +153,13 @@ def outline_placements(advice, plan):
             walk(node.get('children', ()), path, background)
 
     walk(advice['outline'])
-    if done - set(positions) or extra:
-        raise WorkOutlineError(done - set(positions), extra)
-    return {'mapped': [{'work': label, 'path': list(positions[label])} for label in [*plan['done'], *plan['other']] if label in positions],
-            'needs_review': [*plan['ambiguous'], *(s for s in plan['other'] if s not in positions)]}
+    for suggestion in advice.get('suggestions', ()):
+        check_progress(suggestion['text'])
+    if expected - set(positions) or extra:
+        raise WorkOutlineError(expected - set(positions), extra)
+    listed = list(dict.fromkeys([*plan['done'], *plan['topics'], *plan['planned'], *plan['other']]))
+    return {'mapped': [{'work': label, 'path': list(positions[label])} for label in listed if label in positions],
+            'needs_review': [*plan['ambiguous'], *(s for s in listed if s not in positions)]}
 
 
 def valid_stored_placements(mapping, advice):

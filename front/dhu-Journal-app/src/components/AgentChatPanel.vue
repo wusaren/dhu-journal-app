@@ -3,7 +3,7 @@
     <div class="panel-header">
       <div class="panel-heading">
         <el-icon class="assistant-mark"><ChatDotRound /></el-icon>
-        <div><h3>论文助手</h3><p>{{ pageContext.name }}</p></div>
+        <h3>论文助手</h3>
       </div>
       <div class="panel-controls">
         <span class="task-status" :class="{ 'is-pending': loading }" role="status">{{ taskStatus }}</span>
@@ -24,6 +24,8 @@
       <el-tooltip content="答复偏好" :show-after="350"><el-button circle text aria-label="答复偏好" @click="preferencesDialog?.open()"><el-icon><Setting /></el-icon></el-button></el-tooltip>
       <el-tooltip content="删除当前对话" :show-after="350"><el-button circle text :disabled="loading || historyLoading || paperTaskLoading || !conversationId" aria-label="删除当前对话" @click="deleteConversation"><el-icon><Delete /></el-icon></el-button></el-tooltip>
     </div>
+    <AssistantWorkspaceHint v-if="workspaceHint" :key="workspaceHint.snapshot.area" :hint="workspaceHint"
+      :disabled="loading || historyLoading || paperTaskLoading" @ask="sendMessage" />
     <details v-if="paperTasks.length" class="paper-tasks" open>
       <summary><span>论文待办 <span class="paper-task-count">{{ paperTasks.length }}</span></span></summary>
       <ul aria-label="当前对话的论文待办">
@@ -41,12 +43,13 @@
         </li>
       </ul>
     </details>
+    <div class="transcript">
     <div ref="messageList" class="message-list" role="log" aria-label="助手对话" @scroll="updateScrollPosition">
       <div v-if="messages.length === 0" class="empty-state">
         <div class="empty-icon">
           <el-icon><ChatDotRound /></el-icon>
         </div>
-        <strong>今天想处理哪篇论文？</strong>
+        <strong>{{ workspaceHint?.snapshot.advice_id ? '想了解这份建议的哪一章？' : workspaceHint?.snapshot.report_run ? '想核对这份报告的哪一项？' : workspaceHint ? '关于' + workspaceHint.snapshot.area + '，你想了解什么？' : '今天想处理哪篇论文？' }}</strong>
         <div class="quick-actions">
           <button v-for="prompt in quickPrompts" :key="prompt" @click="messageText = prompt; focusComposer()">
             {{ prompt }}<el-icon><ArrowRight /></el-icon>
@@ -62,8 +65,8 @@
       >
         <div class="message-bubble">
           <div class="message-meta">
-            <span>{{ item.sender === 'user' ? '你' : 'Agent' }}</span>
-            <span>{{ item.time }}</span>
+            <span>{{ item.sender === 'user' ? '你' : '论文助手' }}</span>
+            <time>{{ item.time }}</time>
           </div>
           <div v-if="item.paper && !(item.execution?.kind === 'paper_check' && item.execution.target.title)" class="message-paper"><el-icon><Document /></el-icon><span>{{ item.paper.title }}<template v-if="item.paper.id"> · #{{ item.paper.id }}</template></span></div>
           <details v-if="item.files && item.files.length > 1" class="message-attachments">
@@ -96,8 +99,18 @@
               </li>
             </ul>
           </div>
-          <AgentMessageContent v-else-if="item.sender === 'agent'" :text="item.text" />
+          <AgentMessageContent v-else-if="item.sender === 'agent'" :text="item.text"
+            :chapter-headings="item.adviceFocus ? adviceTargets(item).map(c => '第' + c.number + '章 ' + c.title) : undefined" />
           <p v-else class="user-text">{{ item.text }}</p>
+          <details v-if="adviceTargets(item).length" class="advice-jumps">
+            <summary>核对回答中的章节</summary>
+            <button v-for="chapter in adviceTargets(item)" :key="chapter.number" type="button"
+              :aria-label="chapter.hasPassages ? `查看第${chapter.number}章引用原文` : `定位第${chapter.number}章`"
+              @click="openAdviceTarget(item, chapter.number)">
+              <span>第{{ chapter.number }}章 · {{ chapter.title }}</span>
+              <span>{{ chapter.hasPassages ? '查看原文' : '定位章节' }}<el-icon><ArrowRight /></el-icon></span>
+            </button>
+          </details>
           <div v-if="scopeConfirmationId && item.execution?.confirmation_id === scopeConfirmationId" class="scope-actions">
             <el-button size="small" type="primary" :icon="Check" :disabled="paperTaskControlsDisabled || !!uploadFiles.length || !!selectedHistoryResult"
               @click="resolveCheckScope(item.execution, 'accept')">按新范围继续</el-button>
@@ -154,10 +167,11 @@
             <summary><el-icon><Collection /></el-icon>依据与来源 <span>{{ item.sources.length }}</span></summary>
             <ul>
               <li v-for="(source, index) in item.sources" :key="index">
-                <strong>{{ source.kind === 'school_knowledge' ? '学校规范与模板' : source.kind === 'project_template' ? '当前项目模板' : source.kind === 'batch_records' ? '已有批次记录' : '已有检测记录' }}</strong>
+                <strong>{{ source.kind === 'knowledge_paper' ? '参考论文原文' : source.kind === 'school_knowledge' ? '学校规范与模板' : source.kind === 'project_template' ? '当前项目模板' : source.kind === 'batch_records' ? '已有批次记录' : '已有检测记录' }}</strong>
                 <span v-if="source.batch_id">批次 #{{ source.batch_id }}<template v-if="source.snapshot_sha256"> · 快照 {{ source.snapshot_sha256.slice(0, 12) }}</template></span>
                 <code v-if="source.path">{{ source.path }}</code>
                 <span v-if="source.title">{{ source.title }}<template v-if="source.file_id"> · #{{ source.file_id }}</template></span>
+                <template v-if="source.kind === 'knowledge_paper'"><span>{{ source.section }}</span><el-button v-if="source.citation_id" text :icon="View" @click="showKnowledgeExcerpt(source.citation_id, source.resource_id, source.sha256)">查看引用原文</el-button></template>
                 <template v-if="source.kind === 'school_knowledge'"><span>{{ source.section }}</span><span>{{ source.version }} · 适用版本待确认</span><el-button v-if="source.citation_id" text :icon="View" class="source-excerpt-button" @click="showKnowledgeExcerpt(source.citation_id)">查看引用条款</el-button></template>
                 <span v-if="source.task_id" class="source-reference">任务 {{ source.task_id }}</span>
                 <span v-if="source.sha256" class="source-reference" :title="source.sha256">SHA-256 {{ source.sha256.slice(0, 12) }}</span>
@@ -239,6 +253,10 @@
       </div>
 
     </div>
+    <el-tooltip v-if="messages.length && !followLatest" content="回到最新消息" placement="top">
+      <button type="button" class="jump-latest" aria-label="回到最新消息" @click="jumpLatest"><el-icon><Bottom /></el-icon></button>
+    </el-tooltip>
+    </div>
 
     <section v-if="backgroundJob" class="background-work" aria-label="后台任务">
         <div class="work-heading"><strong>{{ backgroundJob.kind === 'pdf_extract' ? 'PDF信息提取' : '批量格式检测' }}</strong><span>{{ backgroundExecution ? executionStateLabel[backgroundExecution.state] : jobStateLabel(backgroundJob.status) }}</span></div>
@@ -261,6 +279,7 @@
         <p v-if="backgroundJob.result?.message">{{ backgroundJob.result.message }}</p>
     </section>
     <div class="composer">
+      <div class="composer-context">
       <div v-if="selectedHistoryResult" class="current-paper" role="status">
         <el-icon><Link /></el-icon>
         <div class="current-paper-name">
@@ -284,7 +303,7 @@
         </el-radio-group>
       </section>
       <el-checkbox v-if="hasPdfAttachment && !selectedHistoryResult" v-model="pdfConsent" :disabled="loading" class="pdf-consent">允许将本次PDF交给已配置的MinerU服务处理</el-checkbox>
-      <div v-if="fileStore.currentFile && !uploadFiles.length && !selectedHistoryResult" class="current-paper">
+      <div v-if="fileStore.currentFile && !uploadFiles.length && !selectedHistoryResult && (!readingPage || draftAttachmentId || selectedPaperTask)" class="current-paper">
         <el-icon><Document /></el-icon>
         <div class="current-paper-name">
           <span>当前{{ fileStore.currentFile.selection_source === 'pdf_paper' ? '期刊论文' : fileStore.currentFile.file_type === 'pdf' ? 'PDF原件' : fileStore.currentFile.format_profile === 'english_journal' ? '英文期刊DOCX' : '硕士论文' }} · #{{ fileStore.currentFile.file_id }}</span>
@@ -312,6 +331,7 @@
         </el-tag>
       </div>
 
+      </div>
       <div class="composer-box">
         <el-input
           ref="composerInput"
@@ -319,13 +339,15 @@
           type="textarea"
           :autosize="{ minRows: 1, maxRows: 4 }"
           resize="none"
-          placeholder="询问论文检测问题..."
+          aria-label="给论文助手发消息"
+          :placeholder="workspaceHint?.snapshot.knowledge_paper ? '询问这篇论文的章节安排或某一章…' : workspaceHint?.snapshot.batch_result_id ? '询问本批次未达标的论文和检查项…' : workspaceHint?.snapshot.batch_queue ? '核对本批次的论文和检测项…' : workspaceHint?.snapshot.advice_id ? '询问这份建议的章节安排或引用…' : workspaceHint?.snapshot.report_run ? '询问这份报告的判断或依据…' : '询问论文检测问题...'"
           @keydown.enter.exact="handleComposerEnter"
           @keydown.ctrl.enter.prevent="insertNewline"
         />
 
         <div class="composer-actions">
           <el-upload
+            v-if="!readingPage"
             v-model:file-list="uploadFiles"
             class="upload-zone"
             :auto-upload="false"
@@ -344,11 +366,11 @@
             </el-tooltip>
           </el-upload>
 
-          <el-button text :disabled="fileStore.busy || paperTaskLoading || !!selectedPaperTask?.file_id || !!selectedHistoryResult" @click="openFilePicker">
+          <el-button v-if="!readingPage" text :disabled="fileStore.busy || paperTaskLoading || !!selectedPaperTask?.file_id || !!selectedHistoryResult" @click="openFilePicker">
             <el-icon><FolderOpened /></el-icon>
             已有论文
           </el-button>
-          <el-tooltip content="引用历史检测（只读）" :show-after="350">
+          <el-tooltip v-if="!readingPage" content="引用历史检测（只读）" :show-after="350">
             <el-button text circle :disabled="!activeConversationId || paperTaskControlsDisabled || !!selectedPaperTask || !!uploadFiles.length"
               aria-label="引用检测" @click="openReferencePicker"><el-icon><Link /></el-icon></el-button>
           </el-tooltip>
@@ -418,7 +440,7 @@
       </div>
     </el-dialog>
     <SingleFormatReport v-model="reportPreviewOpen" :file-id="reportPreviewId" />
-    <KnowledgeExcerpt v-model="knowledgeExcerptOpen" :citation-id="knowledgeExcerptId" />
+    <KnowledgeExcerpt v-model="knowledgeExcerptOpen" :citation-id="knowledgeExcerptId" :expected-resource-id="excerptPaper" :expected-sha256="excerptVersion" />
     <AgentPreferencesDialog ref="preferencesDialog" />
   </section>
 </template>
@@ -428,7 +450,8 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRef, watch
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadFile, UploadUserFile } from 'element-plus'
-import { ArrowRight, ChatDotRound, Check, Close, Collection, DArrowRight, Delete, Document, FolderOpened, Link, Plus, Position, Refresh, Setting, UploadFilled, View } from '@element-plus/icons-vue'
+import { ArrowRight, Bottom, ChatDotRound, Check, Close, Collection, DArrowRight, Delete, Document, FolderOpened, Link, Plus, Position, Refresh, Setting, UploadFilled, View } from '@element-plus/icons-vue'
+import AssistantWorkspaceHint from './AssistantWorkspaceHint.vue'
 import { agentService, type AgentActivityPhase, type AgentChatResponse, type AgentDetailPage, type AgentEvidenceSource, type AgentExecution, type AgentExecutionDiagnostic, type AgentExistingFile, type AgentFileCatalog, type AgentFileSelection, type AgentFileSource, type AgentHistoryReference, type AgentHistoryResult, type AgentPageContext, type AgentPaperTask, type AgentPaperTaskData, type AgentPreferenceProposal, type AgentRequestActivity, type AgentScopeAction } from '@/api/agentService'
 import { checkScopeLabel, executionStateLabel, taskClarification, resumeTaskText, wordCheckInputStatus } from '@/api/agentTaskUi'
 import AgentMessageContent from './AgentMessageContent.vue'
@@ -436,12 +459,15 @@ import AgentPreferencesDialog from './AgentPreferencesDialog.vue'
 import SingleFormatReport from './SingleFormatReport.vue'
 import KnowledgeExcerpt from './KnowledgeExcerpt.vue'
 import { useAgentFileStore } from '@/stores/agentFileStore'
+import { usePageAssistant } from '@/composables/usePageAssistant'
 
 const knowledgeExcerptOpen = ref(false), knowledgeExcerptId = ref('')
 const preferencesDialog = ref<{ open: (proposal?: AgentPreferenceProposal) => Promise<void> } | null>(null)
-const showKnowledgeExcerpt = (id: string) => { knowledgeExcerptId.value = id; knowledgeExcerptOpen.value = true }
+const excerptPaper = ref<string>(), excerptVersion = ref<string>()
+const showKnowledgeExcerpt = (id: string, resource?: string, version?: string) => { knowledgeExcerptId.value = id; excerptPaper.value = resource; excerptVersion.value = version; knowledgeExcerptOpen.value = true }
 
 interface ChatMessage {
+  adviceFocus?: AgentChatResponse['advice_focus']
   id: number
   sender: 'user' | 'agent'
   text: string
@@ -508,11 +534,30 @@ interface ReportAction {
 const defaultQuickPrompts = [
   '帮我检查这篇论文格式',
   '帮我看看专业术语有没有问题',
+  '检查这篇论文的结构是否合理',
+  '核对这篇论文的数值是否一致',
   '查看已有检测结果'
 ]
 
-const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ active?: boolean; owner: string }>(), { active: true })
+const workspaceHint = usePageAssistant(() => props.owner)
+const readingPage = computed(() => !!(workspaceHint.value?.snapshot.advice_id || workspaceHint.value?.snapshot.report_run || workspaceHint.value?.snapshot.batch_queue || workspaceHint.value?.snapshot.batch_result_id || workspaceHint.value?.snapshot.knowledge_paper))
 const emit = defineEmits<{ collapse: []; close: [] }>()
+function adviceTargets(item: ChatMessage) {
+  const hint = workspaceHint.value, focus = item.adviceFocus
+  if (!focus || !hint?.adviceNavigation || focus.version !== hint.snapshot.advice_id) return []
+  const numbers = focus.displayed_chapters ?? focus.chapters
+  return hint.adviceNavigation.chapters.filter(chapter => Array.isArray(numbers) && numbers.includes(chapter.number))
+}
+async function openAdviceTarget(item: ChatMessage, number: number) {
+  const target = adviceTargets(item).find(row => row.number === number)
+  if (!target || !item.adviceFocus) return
+  if (!target.hasPassages && window.matchMedia('(max-width: 1080px)').matches) {
+    emit('collapse')
+    await nextTick()
+  }
+  workspaceHint.value?.adviceNavigation?.open(item.adviceFocus.version, number)
+}
 const composerInput = ref<{ focus: () => void } | null>(null)
 const messageList = ref<HTMLElement | null>(null)
 const followLatest = ref(true)
@@ -529,6 +574,7 @@ const scrollToLatest = async () => {
   await nextTick()
   if (props.active && followLatest.value && messageList.value) messageList.value.scrollTop = messageList.value.scrollHeight
 }
+function jumpLatest() { followLatest.value = true; void scrollToLatest() }
 watch(() => props.active, async active => {
   if (!active) { savedScrollTop = messageList.value?.scrollTop || 0; return }
   await nextTick()
@@ -539,8 +585,24 @@ const isEnglishPage = computed(() => route.path === '/english-journal-review'
   || (route.path === '/journal-papers' && route.query.view === 'english'))
 const isJournalFilesPage = computed(() => route.path === '/paper-management'
   || (route.path === '/journal-papers' && (!route.query.view || route.query.view === 'papers')))
-const quickPrompts = computed(() => isEnglishPage.value
-  ? ['按英文期刊模板检查论文格式', '解释已有英文期刊检测结果', '英文期刊标题格式有什么要求'] : defaultQuickPrompts)
+const quickPrompts = computed(() => {
+  if (workspaceHint.value?.snapshot.batch_queue) return ['本批次选了哪些论文和检测项？']
+  if (workspaceHint.value?.snapshot.knowledge_paper) return ['这篇论文的章节是怎么安排的？']
+  if (workspaceHint.value?.snapshot.batch_result_id) return ['哪几篇没达到阈值，具体是哪些项没通过？']
+  if (workspaceHint.value?.snapshot.advice_id) return ['为什么第一章这样安排？', '这份写作建议实际引用了哪些论文？']
+  if (workspaceHint.value?.snapshot.report_run) return workspaceHint.value.snapshot.report_run.endsWith('-structure')
+    ? ['这份报告的参照论文分别能参考什么？', '这份报告怎样判断整体结构？'] : ['这次有哪些问题？']
+  if (isEnglishPage.value) return ['按英文期刊模板检查论文格式', '解释已有英文期刊检测结果', '英文期刊标题格式有什么要求']
+  switch (workspaceHint.value?.snapshot.area) {
+    case '写作指导': return ['当前成果形式适合怎样安排章节？', '研究内容与关键技术应该怎么填？']
+    case '论文检测': return ['当前勾选的项目分别检查什么？', '没有找到可比较的数值是什么意思？']
+    case '检测历史': return ['待核对和检测失败有什么区别？']
+    case '批量检测': return ['批次提交后如何查看结果？']
+    case '知识库': return ['当前分类的资料可以用来做什么？']
+    case '期刊论文': return ['当前页面可以处理哪些期刊业务？']
+    default: return defaultQuickPrompts
+  }
+})
 const fileStore = useAgentFileStore()
 const messageText = ref('')
 const uploadFiles = ref<UploadUserFile[]>([])
@@ -558,8 +620,7 @@ const selectedHistoryResult = ref<AgentHistoryResult | null>(null)
 const selectedPaperTask = computed(() => paperTasks.value.find(task => task.task_id === selectedPaperTaskId.value))
 const paperTaskControlsDisabled = computed(() => fileStore.busy || historyLoading.value || paperTaskLoading.value)
 const paperTaskTitle = (task: AgentPaperTask) => task.title || task.label || task.goal || '待处理论文'
-const paperTaskScope = (task: AgentPaperTask) => task.checks.length === 2 ? '综合检查'
-  : task.checks[0] === 'format_check' ? '格式检查' : task.checks[0] === 'term_check' ? '术语检查' : '范围未确认'
+const paperTaskScope = (task: AgentPaperTask) => task.checks.length ? checkScopeLabel(task.checks) : '范围未确认'
 const paperTaskStatus = (task: AgentPaperTask) => task.missing_slots.includes('file')
   ? task.missing_slots.includes('task_type') ? '待补论文和检查类型' : '待补论文'
   : task.status === 'uncertain' ? '状态待确认'
@@ -594,6 +655,8 @@ const activeClarification = computed(() => {
     tool_result: { clarification_options: [
       { intent: 'format_check', label: '格式检查', message: '只检查格式。' },
       { intent: 'term_check', label: '术语检查', message: '只检查术语。' },
+      { intent: 'structure_check', label: '结构合理性检测', message: '只检查论文结构合理性。' },
+      { intent: 'numeric_check', label: '数值一致性检测', message: '只核对论文数值一致性。' },
       { intent: 'paper_check', label: '综合检查', message: '检查格式和术语。' }
     ] } })
   const response = lastResponse.value
@@ -679,7 +742,7 @@ const referenceError = ref('')
 let referenceSearchTimer: ReturnType<typeof setTimeout> | undefined
 let referenceVersion = 0
 
-const referenceChecks = (checks: string[]) => checks.map(check => check === 'format_check' ? '格式检查' : '术语检查').join('、')
+const referenceChecks = checkScopeLabel
 const referenceTime = (value: number) => new Date(value * 1000).toLocaleString('zh-CN', { hour12: false })
 const loadReferenceResults = async (offset = 0) => {
   const id = activeConversationId.value
@@ -898,7 +961,7 @@ onUnmounted(() => {
 const pageContext = computed(() => {
   const map: Record<string, { name: string; capability: string }> = {
     '/': { name: '首页', capability: '可以介绍系统能力并引导论文检测任务' },
-    '/degree-papers': { name: '学位论文', capability: '硕士学位论文格式与术语检测；页面业务视角不改变账号权限。个性化写作推荐和导师学生历史尚未接入，不得声称已经完成推荐或获取学生记录' },
+    '/degree-papers': { name: '学位论文', capability: '写作指导、格式、术语、结构合理性、数值一致性检测和历史。页面视角不改变权限，页面选择不是对话附件或工具授权。' },
     '/journal-papers': { name: '期刊论文', capability: '期刊论文记录、PDF信息提取和英文期刊格式检测；选择的子页面仅提供业务上下文，不改变账号权限' },
     '/preliminary-review': { name: '初审系统', capability: '适合进行论文格式检查、术语检查和综合检查' },
     '/master-paper-review': { name: '硕士论文规范性检测', capability: '适合进行硕士论文格式、术语和综合规范性检测' },
@@ -914,6 +977,7 @@ const pageContext = computed(() => {
   return {
     path: route.path,
     ...current,
+    ...(workspaceHint.value ? { workspace: workspaceHint.value.snapshot } : {}),
     ...(isEnglishPage.value ? { format_profile: 'english_journal' as const } : {})
   }
 })
@@ -924,6 +988,20 @@ const buildResultCards = (response: AgentChatResponse) => {
   const statistics = result.data
   const formatSummary = result.format_check?.data?.summary
   const termData = result.term_check?.data
+  const structure = result.structure_check?.data?.knowledge_structure
+  if (structure) {
+    const refs = (structure.references || []).map((r: { title: string; scope_label?: string }) =>
+      r.scope_label ? r.title + '（' + r.scope_label + '）' : r.title)
+    cards.push({ title: '结构合理性检测', primary: structure.message,
+      secondary: refs.length ? '参照论文：' + refs.join('；') : '本轮未形成同类论文对照。' })
+  }
+  const numeric = result.numeric_check?.data
+  if (numeric) {
+    const prose = numeric.comparison?.summary || {}, table = numeric.table_comparison?.summary || {}
+    const matched = (prose.matched || 0) + (table.matched || 0)
+    cards.push({ title: '数值一致性检测', primary: matched ? `已配对 ${matched} 项，不一致 ${(prose.numeric_mismatch || 0) + (table.numeric_mismatch || 0)} 项` : '未找到可核对的数值对',
+      secondary: '未配对的数值不计为一致。' })
+  }
   const batch = result.batch_analysis
   if (batch?.counts) {
     cards.push({ title: `批次 #${batch.batch_id} · 已保存结果`,
@@ -954,7 +1032,7 @@ const buildResultCards = (response: AgentChatResponse) => {
     cards.push({
       title: '术语检测',
       primary: `${termData.total_terms || 0} 个术语`,
-      secondary: [`疑似新术语 ${(termData.new_terms || []).length} 个，相似术语对 ${(termData.similar_pairs || []).length} 组`,
+      secondary: [`${termData.language === 'zh' ? '' : `疑似新术语 ${(termData.new_terms || []).length} 个，`}相似术语对 ${(termData.similar_pairs || []).length} 组`,
         ...(Array.isArray(termData.runtime?.warnings) ? termData.runtime.warnings : ['未记录算法运行模式'])].join('；')
     })
   }
@@ -983,6 +1061,8 @@ const buildReportActions = (response: AgentChatResponse) => {
 
   const binding = response.result_binding
   const runs = binding && binding.file_id === fileId ? binding.runs : {}
+  if (runs.structure_check && result.structure_check?.success && result.structure_check.data?.summary)
+    actions.push({ label: '结构检测报告', url: `/api/paper-checks/runs/${encodeURIComponent(runs.structure_check)}-${fileId}-structure/report` })
   const carriesEarlierRun = Object.values(runs).some(run => run !== response.task_id)
   if (response.recovery?.source === 'tool_journal' || carriesEarlierRun) {
     const artifact = (run: string, kind: string) => `/api/agent/tasks/${encodeURIComponent(run)}/artifacts/${fileId}/${kind}`
@@ -1019,6 +1099,7 @@ const buildReportActions = (response: AgentChatResponse) => {
 
 const operationLabels: Record<string, string> = {
     format_check: '执行格式检查', term_check: '执行术语检查', statistics: '查询统计',
+    structure_check: '检测论文结构合理性', numeric_check: '检测论文数值一致性',
     get_last_result: '读取已有结果摘要', get_result_details: '读取已有检测明细',
     get_format_rules: '查询格式规则', get_paper_guidance: '查询业务指引', search_paper_knowledge: '检索学校规范',
     cancel_task: '取消待处理任务',
@@ -1072,6 +1153,13 @@ const sendMessage = async (overrideText?: unknown, referencedPage?: AgentDetailP
   const normalizedOverride = typeof overrideText === 'string' ? overrideText.trim() : ''
   if (!canSend.value && !normalizedOverride) return
   const reference = referencedPage ? referencedPage.external_reference : selectedHistoryResult.value
+  const advice = workspaceHint.value?.snapshot.advice_id
+  const report = workspaceHint.value?.snapshot.report_run || advice
+  const readonly = readingPage.value
+  if (readonly && (reference || uploadFiles.value.length || selectedPaperTask.value || draftAttachmentId.value)) {
+    ElMessage.warning('当前只核对页面内容，请先移除聊天附件或退出其他待办。')
+    return
+  }
   if (reference && (uploadFiles.value.length || selectedPaperTask.value)) {
     ElMessage.warning('请先移除待上传论文或退出续做，再发送只读引用。')
     return
@@ -1089,7 +1177,7 @@ const sendMessage = async (overrideText?: unknown, referencedPage?: AgentDetailP
 
   const resume = activeClarification.value ? resumeTaskText(activeClarification.value, selectedTaskOption.value) : ''
   const typed = messageText.value.trim()
-  const text = normalizedOverride || (reference ? typed || '解读这条已保存检测结果，告诉我主要问题。' : selectedTaskOption.value ? [resume, typed].filter(Boolean).join('\n')
+  const text = normalizedOverride || (readonly ? typed : reference ? typed || '解读这条已保存检测结果，告诉我主要问题。' : selectedTaskOption.value ? [resume, typed].filter(Boolean).join('\n')
     : typed || resume || (task ? '继续当前选中的论文待办。' : '论文已上传'))
   const files = uploadFiles.value.reduce<File[]>((result, file) => {
     if (file.raw) result.push(file.raw)
@@ -1098,7 +1186,8 @@ const sendMessage = async (overrideText?: unknown, referencedPage?: AgentDetailP
   const fileNames = files.map(file => file.name)
   const currentFile = fileStore.currentFile
   const contextualWord = currentFile && currentFile.file_type !== 'pdf' && draftAttachmentId.value !== currentFile.file_id
-  const outgoingFile = contextualWord && !task ? null : currentFile
+  if (readonly && !text) return
+  const outgoingFile = readonly || contextualWord && !task ? null : currentFile
   const paper = reference ? undefined : files.length ? (files.length === 1 ? { id: null, title: files[0]?.name || '待上传论文' } : undefined)
     : outgoingFile ? { id: outgoingFile.file_id, title: outgoingFile.title } : undefined
   const randomBytes = crypto.getRandomValues(new Uint8Array(16))
@@ -1110,7 +1199,7 @@ const sendMessage = async (overrideText?: unknown, referencedPage?: AgentDetailP
     text,
     time: currentTime(),
     paper,
-    files: reference ? [`引用检测：${referencedPage?.title || selectedHistoryResult.value?.title || '历史检测'}`]
+    files: report ? [(advice ? '写作建议' : workspaceHint.value?.snapshot.selection[0] || '本轮报告') + ' · ' + report.slice(0, 8)] : reference ? [`引用检测：${referencedPage?.title || selectedHistoryResult.value?.title || '历史检测'}`]
       : fileNames.length ? fileNames : outgoingFile ? [outgoingFile.title] : []
   })
 
@@ -1125,10 +1214,12 @@ const sendMessage = async (overrideText?: unknown, referencedPage?: AgentDetailP
     paperTaskId: task?.task_id,
     paper,
     historyReference: reference ? { conversation_id: reference.conversation_id, run_id: reference.run_id } : undefined,
-    fileSelection: reference ? undefined : { file_id: files.length ? null : currentFile?.file_id || null,
+    fileSelection: reference || readonly ? undefined : { file_id: files.length ? null : currentFile?.file_id || null,
       source: files.length ? 'format_check' : currentFile?.selection_source || 'format_check',
       ...(contextualWord && !files.length ? { usage: 'context' as const } : {}) } }
   if (!reference) draftAttachmentId.value = null
+  if (advice && workspaceHint.value?.adviceReceipt)
+    submission.page = { ...submission.page, workspace: { ...workspaceHint.value.snapshot, advice_receipt: workspaceHint.value.adviceReceipt } }
   pendingSubmissions.value.set(requestId, submission)
   await submitRequest(submission)
 }
@@ -1141,6 +1232,7 @@ const applyResponse = (item: ChatMessage, response: AgentChatResponse, progressO
   const clarification = readOnlyProgress || referenceOnly ? null : taskClarification(response)
   item.readOnlyProgress = readOnlyProgress
   item.text = response.answer
+  item.adviceFocus = response.success && referenceOnly && response.routed_by === 'writing_advice_read' ? response.advice_focus : undefined
   item.options = clarification?.options || []
   item.inputStatus = !response.execution || response.execution.state === 'awaiting_input'
     ? wordCheckInputStatus(clarification) : undefined
@@ -1525,8 +1617,15 @@ const batchStateLabel = (status: string) => {
 </script>
 
 <style scoped>
+.advice-jumps { margin: 8px 0 0; border-top: 1px solid #e3e9ea; padding-top: 6px; }
+.advice-jumps summary { cursor: pointer; color: #435e64; font-size: 13px; }
+.advice-jumps button { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; width: 100%; padding: 7px 2px; background: none; border: 0; border-bottom: 1px solid #edf0f2; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.advice-jumps button:hover { background: #f4f7f6; }
+.advice-jumps button > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.advice-jumps button > span:last-child { flex: none; font-size: 12px; color: #43655f; }
 .conversation-toolbar { display: flex; flex: 0 0 40px; align-items: center; gap: 8px; padding: 0 14px; border-bottom: 1px solid #e5e7eb; }
 .conversation-toolbar .el-select { flex: 1; min-width: 0; }
+.conversation-toolbar > .el-button { width: 30px; height: 30px; margin-left: 0; color: #505d68; }
 .paper-tasks { flex: 0 1 auto; min-height: 33px; max-height: min(175px, 27%); overflow: auto; border-bottom: 1px solid #e5e7eb; }
 .paper-tasks summary { padding: 8px 14px; cursor: pointer; font-size: 12px; color: #344054; font-weight: 600; }
 .paper-task-count { margin-left: 4px; color: #667085; font-variant-numeric: tabular-nums; }
@@ -1572,8 +1671,7 @@ const batchStateLabel = (status: string) => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 16px;
-  border-bottom: 1px solid #e5e7eb;
+  padding: 9px 14px 3px;
   background: #fff;
 }
 
@@ -1583,18 +1681,12 @@ const batchStateLabel = (status: string) => {
   color: #1f2937;
 }
 
-.panel-header p {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: #667085;
-}
-
 .panel-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .assistant-mark { color: #9c0e0e; font-size: 22px; flex-shrink: 0; }
 .panel-controls { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .panel-controls .el-button { width: 28px; height: 28px; margin: 0; color: #667085; }
 .task-status {
-  font-size: 11px; color: #667085; margin-right: 4px; white-space: nowrap;
+  font-size: 12px; color: #55636b; margin-right: 4px; white-space: nowrap;
 }
 .task-status.is-pending { color: #176b67; }
 .message-paper { display: flex; align-items: flex-start; gap: 5px; color: #667085; font-size: 12px; margin: 6px 0; }
@@ -1617,25 +1709,27 @@ const batchStateLabel = (status: string) => {
 .batch-paper-records summary { cursor: pointer; }
 .batch-paper-row { padding: 9px 0; border-bottom: 1px solid #e5e7eb; }
 .batch-paper-row strong, .batch-paper-row > span { display: block; overflow-wrap: anywhere; margin-bottom: 4px; }
-.panel-heading h3, .panel-heading p { overflow-wrap: anywhere; }
-.panel-heading > div { min-width: 0; }
+.panel-heading h3 { overflow-wrap: anywhere; }
 .message-card strong { overflow-wrap: anywhere; }
 
 .quick-actions {
   display: grid;
   width: 100%;
-  max-width: 290px;
-  gap: 8px;
-  margin-top: 16px;
+  gap: 0;
+  margin-top: 6px;
 }
 
-.quick-actions button { display: flex; align-items: center; justify-content: space-between; text-align: left; gap: 8px; min-height: 38px; padding: 8px 10px; background: #fafbfc; border: 1px solid #e4e7ec; border-radius: 6px; color: #475467; font-size: 12px; }
-.quick-actions button:hover { border-color: #c4cdd5; background: #f2f5f7; }
+.quick-actions button { display: flex; align-items: center; justify-content: space-between; text-align: left; gap: 8px; min-height: 40px; padding: 7px 2px; background: transparent; border: 0; border-bottom: 1px solid #e5e9ec; color: #435763; font: inherit; font-size: 14px; cursor: pointer; }
+.quick-actions button:hover { color: #783c4b; background: #f7f8f8; }
+.transcript { flex: 1 1 0; min-height: 0; min-width: 0; display: flex; position: relative; }
+.jump-latest { position: absolute; bottom: 9px; right: 15px; width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid #ced7d9; border-radius: 50%; color: #34484e; background: white; box-shadow: 0 2px 6px #253b451f; cursor: pointer; }
+.jump-latest:hover { background: #f1f6f4; }
 
 .message-list {
   flex: 1;
   min-height: 0;
-  padding: 18px 18px 24px;
+  min-width: 0;
+  padding: 16px 14px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -1643,15 +1737,19 @@ const batchStateLabel = (status: string) => {
 
 .empty-state {
   height: 100%;
-  min-height: 160px;
+  min-height: max-content;
+  box-sizing: border-box;
+  max-width: 320px;
+  margin-inline: auto;
+  padding-block: 14px;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   gap: 8px;
   color: #98a2b3;
   font-size: 13px;
-  text-align: center;
+  text-align: left;
 }
 
 .empty-icon {
@@ -1661,8 +1759,8 @@ const batchStateLabel = (status: string) => {
   align-items: center;
   justify-content: center;
   border-radius: 8px;
-  color: #9c0e0e;
-  background: #fff1f1;
+  color: #844354;
+  background: #f6eff1;
 }
 
 .empty-icon .el-icon {
@@ -1671,7 +1769,7 @@ const batchStateLabel = (status: string) => {
 
 .empty-state strong {
   color: #344054;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .message-row {
@@ -1686,7 +1784,7 @@ const batchStateLabel = (status: string) => {
 
 .message-bubble {
   max-width: 94%;
-  padding: 11px 13px;
+  padding: 8px 12px;
   border: 1px solid #edf0f3;
   border-radius: 8px;
   background: #fff;
@@ -1695,8 +1793,8 @@ const batchStateLabel = (status: string) => {
 }
 
 .message-row.user .message-bubble {
-  background: #f2f4f6;
-  border-color: #f2f4f6;
+  background: #f0f4f3;
+  border-color: #e7edeb;
   color: #344054;
   border-bottom-right-radius: 4px;
 }
@@ -1707,12 +1805,14 @@ const batchStateLabel = (status: string) => {
 
 .message-meta {
   display: flex;
-  justify-content: space-between;
-  gap: 14px;
+  align-items: baseline;
+  gap: 8px;
   margin-bottom: 6px;
   font-size: 12px;
-  opacity: 0.72;
+  color: #53616a;
 }
+.message-meta span { font-weight: 600; }
+.message-meta time { color: #64737b; font-size: 11px; font-variant-numeric: tabular-nums; }
 
 .message-bubble p {
   margin: 0;
@@ -1875,10 +1975,15 @@ const batchStateLabel = (status: string) => {
 
 .composer {
   flex: 0 0 auto;
-  padding: 12px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  max-height: 48%;
+  padding: 8px 12px max(10px, env(safe-area-inset-bottom));
   border-top: 1px solid #e5e7eb;
   background: #fff;
 }
+.composer-context { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 
 .selected-files {
   display: flex;
@@ -1941,12 +2046,14 @@ const batchStateLabel = (status: string) => {
 .reference-pagination { display: flex; justify-content: flex-end; gap: 4px; margin-top: 8px; }
 
 .composer-box {
-  padding: 8px;
+  flex: none;
+  padding: 5px 7px;
   border: 1px solid #d9dee7;
   border-radius: 8px;
   background: #fff;
   box-shadow: 0 2px 6px rgba(16, 24, 40, 0.04);
 }
+.composer-box:focus-within { border-color: #976273; box-shadow: 0 0 0 2px #f3e9ec; }
 
 .composer-box :deep(.el-textarea__inner) {
   min-height: 36px !important;
@@ -1955,15 +2062,17 @@ const batchStateLabel = (status: string) => {
   box-shadow: none;
   background: transparent;
   color: #1f2937;
+  font-size: 15px;
   line-height: 1.5;
 }
 
 .composer-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin-top: 4px;
+  gap: 3px;
+  margin-top: 2px;
 }
+.composer-actions > .el-button { margin-left: 0; }
 
 .upload-zone {
   display: inline-flex;
@@ -1978,9 +2087,15 @@ const batchStateLabel = (status: string) => {
   background: #fff1f1;
 }
 
-.send-button {
+.composer-actions > .send-button {
+  margin-left: auto;
   width: 34px;
   height: 34px;
   min-height: 34px;
+}
+@media (max-height: 620px) {
+  .panel-header { padding-top: 3px; }
+  .paper-tasks, .background-work { max-height: 18%; }
+  .composer-box :deep(.el-textarea__inner) { max-height: 64px; }
 }
 </style>

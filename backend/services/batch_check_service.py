@@ -136,7 +136,7 @@ class BatchCheckService:
         return batch_dir
     
     def start_batch_check(self, directory_path: str, pass_threshold: float = 85.0,
-                          modules: Optional[List[str]] = None, *, check_terms=False) -> Dict[str, Any]:
+                          modules: Optional[List[str]] = None, *, check_terms=False, check_structure=False, expected_filenames=None, operator_id=None) -> Dict[str, Any]:
         """
         启动批量检测任务
         
@@ -149,14 +149,18 @@ class BatchCheckService:
             {'success': bool, 'batch_id': int, 'message': str}
         """
         try:
-            if type(check_terms) is not bool or (modules == [] and not check_terms):
-                return {'success': False, 'message': '请选择至少一个格式模块或术语检测。'}
+            if type(check_terms) is not bool or type(check_structure) is not bool or (modules == [] and not (check_terms or check_structure)):
+                return {'success': False, 'message': '请选择有效的检测项目。'}
             # 扫描目录
             scan_result = self.scan_directory(directory_path)
             if not scan_result['success']:
                 return {'success': False, 'message': scan_result['message']}
             
             files = scan_result['files']
+            if expected_filenames is not None and (not isinstance(expected_filenames, list)
+                    or not all(isinstance(name, str) for name in expected_filenames)
+                    or sorted(expected_filenames) != sorted(row['filename'] for row in files)):
+                return {'success': False, 'message': '目录文件清单已变化，请重新扫描并核对后再开始；本次未创建批次。'}
             if not files:
                 return {'success': False, 'message': '目录中没有找到符合格式的论文文件'}
             
@@ -165,6 +169,7 @@ class BatchCheckService:
             
             # 创建批次记录
             batch_job = BatchJob(
+                operator_id=operator_id,
                 directory_path=directory_path,
                 output_path=output_dir,
                 total_papers=len(files),
@@ -191,9 +196,9 @@ class BatchCheckService:
                     student_name=file_info['student_name'],
                     original_filename=file_info['filename'],
                     original_path=file_info['path'],
-                    details_json={'term_check': {'status': 'pending'}} if check_terms else None,
+                    details_json=self._pending_checks(check_terms, check_structure),
                     check_status='pending',
-                    review_status='not_applicable' if check_terms and modules == [] else 'pending'
+                    review_status='not_applicable' if modules == [] else 'pending'
                 )
                 db.session.add(paper_result)
             
@@ -221,7 +226,7 @@ class BatchCheckService:
 
     def start_batch_check_from_files(self, files: List[Dict[str, str]], temp_dir: str,
                                      pass_threshold: float = 85.0,
-                                     modules: Optional[List[str]] = None, operator_id=None, *, launch_worker=None, check_terms=False) -> Dict[str, Any]:
+                                     modules: Optional[List[str]] = None, operator_id=None, *, launch_worker=None, check_terms=False, check_structure=False) -> Dict[str, Any]:
         """
         从上传的文件列表启动批量检测任务
 
@@ -235,8 +240,8 @@ class BatchCheckService:
             {'success': bool, 'batch_id': int, 'message': str}
         """
         try:
-            if type(check_terms) is not bool or (modules == [] and not check_terms):
-                return {'success': False, 'message': '请选择至少一个格式模块或术语检测。'}
+            if type(check_terms) is not bool or type(check_structure) is not bool or (modules == [] and not (check_terms or check_structure)):
+                return {'success': False, 'message': '请选择有效的检测项目。'}
             if not files:
                 return {'success': False, 'message': '没有论文文件'}
 
@@ -274,9 +279,9 @@ class BatchCheckService:
                     student_name=file_info['student_name'],
                     original_filename=file_info['filename'],
                     original_path=original_copy,
-                    details_json={'term_check': {'status': 'pending'}} if check_terms else None,
+                    details_json=self._pending_checks(check_terms, check_structure),
                     check_status='pending',
-                    review_status='not_applicable' if check_terms and modules == [] else 'pending'
+                    review_status='not_applicable' if modules == [] else 'pending'
                 )
                 db.session.add(paper_result)
 
@@ -388,23 +393,51 @@ class BatchCheckService:
                 except Exception as inner_e:
                     logger.error(f"更新批次状态失败: {inner_e}")
     
+    @staticmethod
+    def _pending_checks(terms, structure):
+        return {name: {'status': 'pending'} for name, enabled in
+                [('term_check', terms), ('structure_check', structure)] if enabled} or None
+
+    @staticmethod
+    def _process_structure(paper):
+        try:
+            from services.check_docx_reader import read_document
+            from services.document_check_tools import check_structure_document
+            with open(paper.original_path, 'rb') as stream:
+                document = read_document(stream)
+            title = os.path.splitext(paper.original_filename)[0].split('_', 2)[-1]
+            data = check_structure_document(document, title, semantic_review=True)
+            if data['semantic_review']['state'] != 'reviewed':
+                return {'status': 'partial', 'data': data, 'message': '已保存规则检查，正文评审未取得完整结论。'}
+            return {'status': 'completed', 'data': data}
+        except Exception:
+            logger.exception('Batch structure check failed')
+            return {'status': 'failed', 'message': '结构检查未完成，请核对原稿或服务状态。'}
+
     def process_single_paper(self, batch_job: BatchJob, paper: PaperCheckResult,
                              modules: Optional[List[str]] = None) -> Dict[str, Any]:
-        if 'term_check' not in (paper.details_json or {}):
+        requested = paper.details_json or {}
+        if not {'term_check', 'structure_check'}.intersection(requested):
             return self._process_format(batch_job, paper, modules)
 
         check_format = modules != []
         format_result = self._process_format(batch_job, paper, modules) if check_format else None
-        term_result = self._process_terms(paper.original_path)
-        paper.details_json = {**(paper.details_json or {}), 'term_check': term_result}
+        extra = {}
+        if 'term_check' in requested:
+            extra['term_check'] = self._process_terms(paper.original_path)
+        if 'structure_check' in requested:
+            extra['structure_check'] = self._process_structure(paper)
+        paper.details_json = {**(paper.details_json or {}), **extra}
         if not check_format:
             paper.review_status = 'not_applicable'
             paper.pass_rate = None
-        successes = int(bool(format_result and format_result['success'])) + int(term_result['status'] == 'completed')
-        expected = 2 if check_format else 1
-        paper.check_status = 'completed' if successes == expected else 'partial' if successes else 'failed'
-        if term_result['status'] == 'failed':
-            paper.error_message = '；'.join(filter(None, (paper.error_message, term_result['message'])))
+        successes = int(bool(format_result and format_result['success'])) + sum(r['status'] == 'completed' for r in extra.values())
+        expected = int(check_format) + len(extra)
+        partial = successes > 0 or any(r['status'] == 'partial' for r in extra.values())
+        paper.check_status = 'completed' if successes == expected else 'partial' if partial else 'failed'
+        errors = [r['message'] for r in extra.values() if r.get('message')]
+        if errors:
+            paper.error_message = '；'.join(filter(None, (paper.error_message, *errors)))
         paper.completed_at = datetime.now()
         return {'success': successes == expected, 'pass_rate': paper.pass_rate, 'review_status': paper.review_status}
 
@@ -425,6 +458,7 @@ class BatchCheckService:
             runtime = data.get('runtime')
             warnings = runtime.get('warnings') if isinstance(runtime, dict) else None
             return {'status': 'completed', 'total_terms': data['total_terms'], 'new_count': len(new_terms), 'similar_count': len(pairs),
+                    'language': data.get('language'),
                     'candidate_terms': candidates[:50], 'new_terms': new_terms[:50], 'similar_pairs': pairs[:20],
                     'warnings': [item for item in warnings if isinstance(item, str)] if isinstance(warnings, list) else []}
         except Exception:
@@ -580,6 +614,10 @@ class BatchCheckService:
                     f.write(f"审核状态: {review_text}\n")
                     f.write(f"通过率: {paper.pass_rate:.1f}%\n" if paper.pass_rate is not None else "通过率: N/A\n")
                     term = (paper.details_json or {}).get('term_check')
+                    structure = (paper.details_json or {}).get('structure_check')
+                    if structure:
+                        label = {'completed': '已完成', 'partial': '部分未完成', 'failed': '未完成', 'pending': '待检测'}.get(structure['status'], '待核对')
+                        f.write(f"结构合理性: {label}\n")
                     if term:
                         if term['status'] == 'completed':
                             f.write(f"术语检测: 候选 {term['total_terms']} 个，疑似新术语 {term['new_count']} 个，相似术语对 {term['similar_count']} 组\n")
@@ -609,6 +647,8 @@ class BatchCheckService:
                         'check_status': p.check_status,
                         'review_status': p.review_status,
                         'pass_rate': p.pass_rate,
+                        **({'structure_check': {'status': structure['status']}}
+                           if (structure := (p.details_json or {}).get('structure_check')) else {}),
                         **({'term_check': {key: terms[key] for key in ('status', 'total_terms', 'new_count', 'similar_count') if key in terms}}
                            if (terms := (p.details_json or {}).get('term_check')) else {})
                     }
@@ -645,6 +685,7 @@ class BatchCheckService:
             
             return {
                 **self._job_to_dict(batch_job),
+                'operator_id': batch_job.operator_id,
                 'papers': [self._paper_to_dict(p) for p in papers]
             }
         except Exception as e:
@@ -767,6 +808,8 @@ class BatchCheckService:
             'annotated_path': paper.annotated_path,
             'report_path': paper.report_path,
             'term_check': (paper.details_json or {}).get('term_check'),
+            'structure_check': ({'status': paper.details_json['structure_check']['status']}
+                                if (paper.details_json or {}).get('structure_check') else None),
             'check_status': paper.check_status,
             'review_status': paper.review_status,
             'pass_rate': paper.pass_rate,

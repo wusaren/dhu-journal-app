@@ -119,16 +119,8 @@ def find_evidence(owner, scope, fields, conditions, *, title_terms=(), model_eli
     anchors = list(dict.fromkeys(term for row in sorted(positive, key=lambda row: (row['mode'] != 'required', order[row['kind']]))
                                  for term in row['terms']))
     store = PaperReferenceIndex()
-    shortlist = store.search(owner, fields, archived_only=True, topic_axes=anchors[:12])
-    lexical = {hit['resource']['id']: hit['resource'] for hit in shortlist if hit['resource'].get('reference_pdf')}
-    mode, fallback_reason = 'local_hybrid', None
-    try:
-        semantic = local_semantic_scores(store, '。'.join(row['text'] for row in positive))
-    except LocalIndexUnavailable as exc:
-        mode, fallback_reason, semantic = 'local_lexical', str(exc), {}
-    except Exception:
-        current_app.logger.warning('Local reference semantic recall unavailable; using lexical recall')
-        mode, fallback_reason, semantic = 'local_lexical', 'unavailable', {}
+    lexical, semantic, mode, fallback_reason = local_paper_recall(
+        store, owner, fields, anchors, '。'.join(row['text'] for row in positive))
     papers = store.curated_papers()
     blocked = set()
     if model_eligible_only:
@@ -181,3 +173,16 @@ def find_evidence(owner, scope, fields, conditions, *, title_terms=(), model_eli
     return {'status': output[0]['status'] if output else 'no_match', 'candidates': output, 'method': 'local_literal_evidence',
             'candidate_limit': candidate_limit, 'recall_terms_limited': len(anchors) > 12, 'retrieval_mode': mode,
             'fallback_reason': fallback_reason, 'model_used': mode == 'local_hybrid', 'external_model_used': False}
+
+
+def local_paper_recall(store, owner, fields, anchors, query):
+    """Shared retrieval only; writing and structure checks qualify the hits independently."""
+    hits = store.search(owner, fields, archived_only=True, topic_axes=anchors[:12])
+    lexical = {h['resource']['id']: h['resource'] for h in hits if h['resource'].get('reference_pdf')}
+    try:
+        return lexical, local_semantic_scores(store, query), 'local_hybrid', None
+    except LocalIndexUnavailable as exc:
+        return lexical, {}, 'local_lexical', str(exc)
+    except Exception:
+        current_app.logger.warning('Local reference semantic recall unavailable; using lexical recall')
+        return lexical, {}, 'local_lexical', 'unavailable'

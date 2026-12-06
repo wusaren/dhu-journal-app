@@ -233,6 +233,14 @@ class PaperAgentService:
         if not tool_result.get("success"):
             return tool_result.get("message") or "操作没有成功，请查看工具返回结果。"
 
+        if any(key in tool_result for key in ('structure_check', 'numeric_check')):
+            from agent.observations import document_observation
+            return '；'.join(
+                document_observation(item.get('data') or {}).get('overview') or item.get('message') or label + '已完成'
+                for key, label in [('structure_check', '结构合理性检测'), ('numeric_check', '数值一致性检测'),
+                                   ('format_check', '格式检测'), ('term_check', '术语检测')]
+                if (item := tool_result.get(key)))
+
         if intent == "statistics":
             data = tool_result.get("data", {})
             return (
@@ -429,6 +437,10 @@ class PaperAgentService:
         term_data = term_result.get("data") or {}
         if term_data:
             summary["term"] = summarize_terms(term_data)
+        from agent.observations import document_observation
+        for key in ('structure_check', 'numeric_check'):
+            if (item := tool_result.get(key)) and item.get('success'):
+                summary[key] = document_observation(item.get('data') or {})
 
         return summary
 
@@ -474,10 +486,11 @@ class PaperAgentService:
 
         term_info = summary.get("term") or {}
         if term_info:
+            new_count = term_info.get('new_term_count', len(term_info.get('new_terms') or []))
             parts.append(
                 f"术语检测共识别 {term_info.get('total_terms', 0)} 个候选术语，"
-                f"疑似新术语 {term_info.get('new_term_count', len(term_info.get('new_terms') or []))} 个，"
-                f"相似术语对 {term_info.get('similar_pair_count', len(term_info.get('similar_pairs') or []))} 组。"
+                + (f"疑似新术语 {new_count} 个，" if new_count is not None else "")
+                + f"相似术语对 {term_info.get('similar_pair_count', len(term_info.get('similar_pairs') or []))} 组。"
             )
             similar_pairs = term_info.get("similar_pairs") or []
             if similar_pairs:
@@ -506,10 +519,11 @@ class PaperAgentService:
         )
 
     def _term_summary(self, data: Dict[str, Any]) -> str:
+        report_new = (data.get('runtime') or {}).get('new_term_detection_supported') is not False
         return (
             f"共识别 {data.get('total_terms', 0)} 个候选术语，"
-            f"疑似新术语 {len(data.get('new_terms') or [])} 个，"
-            f"相似术语对 {len(data.get('similar_pairs') or [])} 组"
+            + (f"疑似新术语 {len(data.get('new_terms') or [])} 个，" if report_new else "")
+            + f"相似术语对 {len(data.get('similar_pairs') or [])} 组"
         )
 
     def _response(

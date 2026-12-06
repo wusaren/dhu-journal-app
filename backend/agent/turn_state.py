@@ -3,7 +3,7 @@
 import json
 import re
 
-from agent.decision import InvalidAgentDecision
+from agent.decision import CHECK_ACTIONS, InvalidAgentDecision
 from agent.preferences import preference_proposal_is_explicit
 from agent.result_context import (HISTORY_CODE, explicit_history_order, grounded_history_quote,
                                   history_code, history_order_is_grounded)
@@ -14,6 +14,7 @@ TURN_SCHEMA = {
     "properties": {
         "kind": {"enum": ["check", "result_followup", "conversation", "cancel", "other", "batch", "work"]},
         'knowledge_query': {'type': 'boolean', 'description': '本轮是否需要查询学校资料中的具体要求或核对资料是否包含某项规定；不是检测授权。'},
+        'workspace_status_query': {'type': 'boolean', 'description': '仅询问左侧单篇检测页当前选择、文件或界面状态，不询问用途、报告内容或要求执行。'},
         'format_profile': {'enum': [None, 'master_thesis', 'english_journal']},
         'format_profile_source': {'enum': [None, 'current_message', 'pending_task']},
         'format_profile_quote': {'type': 'string', 'maxLength': 2000},
@@ -36,7 +37,7 @@ TURN_SCHEMA = {
                         "description": "仅 check 引用检查授权原话；非 check 必须为空字符串。"},
         "requested_checks": {"type": "array", "uniqueItems": True,
                              "description": "现在要执行的检测，不是查询结果的类别。非 check 必须 []。",
-                             "items": {"enum": ["format_check", "term_check"]}},
+                             "items": {"enum": list(CHECK_ACTIONS)}},
     },
     "required": ["kind", "goal", "scope_source", "scope_quote", "requested_checks"],
     "additionalProperties": False,
@@ -56,6 +57,7 @@ TURN_SCHEMA = {
 TURN_PROMPT = """你负责理解论文助手当前这一轮的含义，不执行工具，不回答用户。
 结合当前原话、待完成任务、最近对话和当前文件，输出符合 Schema 的 JSON。
 通常只输出 kind、goal、scope_source、scope_quote、requested_checks 五个基础字段。
+若 visible_workspace_only 是论文检测，用户只问页面目前勾选了什么、选的是哪篇或是否已经启动，输出 kind=conversation 和 workspace_status_query=true；按语义判断，不限措辞。询问项目用途、具体检测结果、混合请求或要求启动不设置此字段。
 若用户本轮明确选择英文期刊论文规则，另输出format_profile=english_journal、format_profile_source=current_message，并用format_profile_quote逐字引用其选择类型的连续原话；明确改用硕士论文则为master_thesis。
 仅续接已有英文格式待处理任务时可沿用pending_task.format_profile，source=pending_task，quote为空。没有明确类型选择时省略这三个字段，由应用沿用已确认任务、当前页面或所选论文的类型。
 一篇硕士论文包含英文摘要、用户询问英文摘要错误，不代表改成英文期刊。论文类型按完整语义判断，不按语言字样机械匹配。普通PDF期刊信息提取也不代表英文DOCX格式检查。
@@ -86,7 +88,7 @@ batch 也不是单篇检查授权：scope_source=unspecified、scope_quote=""、
 是否发起任务与资料是否齐全要分开判断。用户请你对一篇稿件实际找问题，即使语气委婉、文件还没发、检查类型还没定，也是 kind=check，由下一步追问缺项；不是 conversation 或结果追问。只有在问系统能做什么、如何使用，或并未请你检查稿件时，才作为普通交流。涉及另一篇稿件的新请求，不沿用已完成稿件的检查范围。
 先前检查类型未知，当前仅说文件已传好时仍未知，scope_source=unspecified，不默认综合。
 当前明确改口时以当前要求为准；注意否定、排除和“只”，不得把被排除的类型加入范围。
-检查类型只区分格式、术语、两者，不是论文类型、规则模板、标题等检查项。用户明确要求检查稿件的版式或排版，就已选定 format_check；口语表达同样有效，无需再问是否也查术语。未另选模板时沿用应用提供的配置。
+单篇学位论文有四类：版式排版 format_check、术语 term_check、论文结构合理性（章节组织、目录与正文对应）structure_check、数值一致性（文中数值、表格数据是否一致）numeric_check。只勾选用户要求执行的类型，可以组合；不要把结构或数值理解为格式。只问写作建议、原理或历史结果并不授权检测。传统“综合检查”仍指格式和术语，除非明确要求其他项目或全部四项。
 确认检查范围不要求用户说“只”。当用户为明确类型的检查建待办或约定稍后补文件，仍按本轮原话保存该类型和引用，等待附件即可；“稍后执行”和“尚未确定类型”不是一回事，不添加用户没要求的类型。
 scope_source=current_message：本轮原话明确选定类型，requested_checks 为实际选定的检查；
 scope_quote 必须逐字引用本轮原话中包含范围及否定限制的连续片段，不能引用旧对话、文件名或助手的话。短消息可直接引用整句原话，不要改写为标准术语。
@@ -245,9 +247,11 @@ async def interpret_turn(run):
     context = {key: run.context.get(key) for key in
                ("pending_task", "task_reference", "relevant_task_turns", "conversation_summary", "recent_turns", "completed_checks")}
     result = run.context.get("last_result_summary") or {}
+    if workspace := (run.context.get('page_context') or {}).get('workspace'):
+        context['visible_workspace_only'] = workspace
     context["last_result_reference"] = {key: result.get(key) for key in ("file_id", "title")} if result else None
     messages = [
-        {"role": "system", "content": TURN_PROMPT},
+        {"role": "system", "content": TURN_PROMPT + "\nvisible_workspace_only 是左侧页面快照。询问当前选项、用途或提示是解释请求，不是启动检测。页面选中论文、范围或角色视角不等于对话附件、授权或已执行的工具。"},
         {"role": "user", "content": json.dumps({"background_only": True,
          "available_files": list(run.files.values()), "context": context, **history_context,
          'batch_reference': run.payload.get('batch_reference'),

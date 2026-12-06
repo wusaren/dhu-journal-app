@@ -1,6 +1,7 @@
 """Only the signed-in account may read or change its private writing draft."""
 
 from io import BytesIO
+from traceback import extract_tb
 
 from flask import Blueprint, current_app, jsonify, request, send_file
 from flask_security import auth_required, current_user
@@ -130,10 +131,10 @@ def writing_resource_matches():
 @writing_requirements_bp.post('/advice/generate')
 @auth_required()
 def writing_advice():
+    generation = request.path.endswith('/generate')
     try:
         request.max_content_length = 64 * 1024
         body = request.get_json(silent=True)
-        generation = request.path.endswith('/generate')
         required = {'fields', 'preview_token', 'consent'} if generation else {'fields'}
         allowed = required | {'evidence_token'}
         if not generation:
@@ -164,9 +165,15 @@ def writing_advice():
         return jsonify(success=False, message='写作需求请求过大。'), 413
     except ValueError as exc:
         return jsonify(success=False, message=str(exc)), 400
-    except Exception:
-        current_app.logger.error('Writing guidance request failed')
-        return jsonify(success=False, message='写作建议暂不可用，请稍后重试。'), 500
+    except Exception as exc:
+        phase = 'generate' if generation else 'preview'
+        origin = extract_tb(exc.__traceback__)[-1]
+        # Log the failing call site, not the student's fields, excerpts or exception payload.
+        current_app.logger.error('Writing guidance %s failed: %s at %s:%d (%s)',
+                                 phase, type(exc).__name__, origin.filename, origin.lineno, origin.name)
+        message = ('写作建议生成未确认完成，请先查看建议历史，再决定是否重试。' if generation else
+                   '准备写作参考资料时出错，尚未开始生成建议。无需重新填写需求。')
+        return jsonify(success=False, code='advice_' + phase + '_failed', message=message), 500
 
 
 @writing_requirements_bp.route('/advice/history', methods=['GET', 'POST'])

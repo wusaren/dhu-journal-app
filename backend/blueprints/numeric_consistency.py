@@ -41,13 +41,18 @@ def compare():
         if cloud == "true" and not configured_key():
             return jsonify(success=False, message="云端语义匹配暂不可用，请关闭该选项后重试。"), 422
         heading_offsets = []
+        word_tables = {} if language == 'zh' else None
         try:
-            paper_text = _read_docx(uploads[0], heading_offsets=heading_offsets)
+            paper_text = _read_docx(uploads[0], heading_offsets=heading_offsets, word_tables=word_tables)
         except ValueError as exc:
             return jsonify(success=False, message=str(exc)), 400
         data = {"language": language, "paperText": paper_text, "headingOffsets": heading_offsets, "useLLM": cloud == "true"}
+        if word_tables is not None:
+            data['wordTables'] = word_tables
     else:
         data = request.get_json(silent=True)
+        if isinstance(data, dict) and 'wordTables' in data:
+            return jsonify(success=False, message="表格证据必须来自上传的 DOCX。"), 400
     if (not isinstance(data, dict) or data.get("language") not in ("zh", "en")
             or type(data.get("useLLM", False)) is not bool):
         return jsonify(success=False, message="请选择中文或英文并提交论文原文。"), 400
@@ -64,8 +69,9 @@ def compare():
     return jsonify(result), 200 if result['success'] else result.get('status', 503)
 
 
-def _read_docx(upload, *, chapter_offsets=None, heading_offsets=None):
+def _read_docx(upload, *, chapter_offsets=None, heading_offsets=None, word_tables=None):
     filename = PureWindowsPath(upload.filename or "").name
     if not filename.lower().endswith(".docx"):
         raise ValueError("请选择 .docx 格式的论文。")
-    return document_text(read_document(upload.stream), chapter_offsets=chapter_offsets, heading_offsets=heading_offsets)
+    return document_text(read_document(upload.stream), chapter_offsets=chapter_offsets, heading_offsets=heading_offsets,
+                         word_tables=word_tables)

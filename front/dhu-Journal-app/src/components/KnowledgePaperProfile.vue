@@ -7,7 +7,7 @@
     </template>
     <template v-if="data?.status === 'ready'">
       <div class="profile-meta"><span>正文 {{ data.characters?.toLocaleString() }} 字 · {{ data.chunks.length }} 段</span><span v-if="!resource.reference_pdf">画像修订 {{ data.revision }}</span><span>{{ data.vector_status === 'ready' ? '语义索引已建立' : '仅本地全文检索' }}</span></div>
-      <section v-if="resource.reference_pdf" class="outcome-review" aria-label="成果形式审核">
+      <section v-if="resource.reference_pdf && canReviewOutcome" class="outcome-review" aria-label="成果形式审核">
         <header class="outcome-heading">
           <div><h4>成果形式</h4><el-tag :type="outcomeConfirmed ? 'success' : 'info'" effect="plain">{{ publishedOutcome }}</el-tag></div>
           <el-button v-if="canReviewOutcome && !reviewing" :icon="EditPen" :disabled="busy" @click="beginOutcomeReview">{{ outcomeConfirmed ? '修改标注' : '审核成果形式' }}</el-button>
@@ -51,7 +51,6 @@
         <el-form-item label="专业"><el-input v-model="profile.discipline" maxlength="100" aria-label="参考论文专业" /></el-form-item>
         <el-form-item label="研究问题"><el-input v-model="profile.research_question" type="textarea" :rows="2" maxlength="500" aria-label="参考论文研究问题" /></el-form-item>
         <el-form-item label="主要方法 / 验证方式"><el-input v-model="profile.methods" type="textarea" :rows="2" maxlength="500" aria-label="参考论文主要方法" /></el-form-item>
-        <el-form-item label="成果形式（人工确认）"><el-select v-model="profile.outcome_type" aria-label="参考论文成果形式"><el-option v-for="(label, value) in researchOutcomeLabels" :key="value" :label="label" :value="value" /></el-select></el-form-item>
         <el-form-item label="标注依据（最多四段原文）"><el-select v-model="profile.evidence_ids" multiple filterable :multiple-limit="4" collapse-tags collapse-tags-tooltip aria-label="论文画像原文依据"><el-option v-for="chunk in data.chunks" :key="chunk.citation_id" :value="chunk.citation_id" :label="chunk.section" /></el-select></el-form-item>
         <el-button v-if="editable" type="primary" :icon="Check" :disabled="!dirty" native-type="submit">保存画像</el-button>
       </el-form>

@@ -48,7 +48,7 @@ app = Flask(__name__)
 app.config.from_object(current_config)
 #Session 配置
 app.config['SESSION_TYPE'] = 'redis'
-app.config['SESSION_REDIS'] = redis.from_url('redis://localhost:6379')
+app.config['SESSION_REDIS'] = redis.from_url(os.getenv('REDIS_URL', 'redis://localhost:6379'))
 app.config['SESSION_PERMANENT'] = False
 app.config['PERMANENT_SESSION_LIFETIME'] = 3600  # 1小时
 
@@ -84,7 +84,7 @@ if not os.path.exists(log_dir):
 
 # 配置日志：同时输出到控制台和文件
 logging.basicConfig(
-    level=logging.DEBUG,  # 改为DEBUG级别以便输出调试信息
+    level=os.getenv('LOG_LEVEL', 'DEBUG').upper(),
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     handlers=[
         logging.FileHandler(os.path.join(log_dir, 'app.log'), encoding='utf-8'),

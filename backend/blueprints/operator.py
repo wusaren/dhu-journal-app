@@ -4,7 +4,8 @@
 """
 
 from flask import Blueprint, request, jsonify, send_file
-from flask_security import auth_required
+from flask_security import auth_required, current_user
+from agent.role_policy import normalize_role, SECRETARY_ROLE
 import logging
 import os
 from datetime import datetime
@@ -18,6 +19,10 @@ from werkzeug.utils import secure_filename
 logger = logging.getLogger(__name__)
 
 operator_bp = Blueprint('operator', __name__, url_prefix='/api/operator')
+
+
+def _may_submit_batch():
+    return normalize_role(role.name for role in current_user.roles) == SECRETARY_ROLE
 
 
 @operator_bp.route('/directories/scan', methods=['POST'])
@@ -85,6 +90,8 @@ def start_batch_check():
     }
     """
     try:
+        if not _may_submit_batch():
+            return jsonify(success=False, message='仅教务秘书可提交批次。'), 403
         data = request.get_json()
         directory_path = data.get('directory_path')
         pass_threshold = data.get('pass_threshold', 85.0)
@@ -99,7 +106,8 @@ def start_batch_check():
             directory_path=directory_path,
             pass_threshold=pass_threshold,
             modules=modules,
-            check_terms=check_terms
+            check_terms=check_terms, check_structure=data.get('check_structure', False),
+            expected_filenames=data.get('expected_filenames'), operator_id=current_user.id
         )
         
         if result['success']:
@@ -201,6 +209,7 @@ def get_or_delete_batch_job(job_id):
         
         if not job:
             return jsonify({'success': False, 'message': '批次任务不存在'}), 404
+        job['can_discuss'] = job.pop('operator_id', None) == current_user.id and _may_submit_batch()
         
         return jsonify({
             'success': True,
@@ -425,6 +434,10 @@ def get_paper_detail(paper_id):
         
         if not paper:
             return jsonify({'success': False, 'message': '论文记录不存在'}), 404
+        if 'structure_check' in (paper.details_json or {}):
+            job = db.session.get(BatchJob, paper.batch_job_id)
+            if not job or job.operator_id != current_user.id or not _may_submit_batch():
+                return jsonify({'success': False, 'message': '论文记录不存在'}), 404
         
         return jsonify({
             'success': True,
@@ -562,6 +575,8 @@ def upload_folder_and_check():
         modules_str = request.form.get('modules', '')
         modules = [m.strip() for m in modules_str.split(',') if m.strip()] if modules_str else None
         auto_start = request.form.get('auto_start', 'false').lower() == 'true'
+        if auto_start and not _may_submit_batch():
+            return jsonify(success=False, message='仅教务秘书可提交批次。'), 403
 
         # 过滤只保留docx文件
         docx_files = []
@@ -614,7 +629,7 @@ def upload_folder_and_check():
                 files=saved_files,
                 temp_dir=temp_dir,
                 pass_threshold=pass_threshold,
-                modules=modules
+                modules=modules, operator_id=current_user.id
             )
             if result['success']:
                 batch_id = result['batch_id']
@@ -659,6 +674,8 @@ def start_batch_check_from_upload():
     }
     """
     try:
+        if not _may_submit_batch():
+            return jsonify(success=False, message='仅教务秘书可提交批次。'), 403
         data = request.get_json()
         files = data.get('files', [])
         temp_dir = data.get('temp_dir', '')
@@ -675,7 +692,7 @@ def start_batch_check_from_upload():
             temp_dir=temp_dir,
             pass_threshold=pass_threshold,
             modules=modules,
-            check_terms=check_terms
+            check_terms=check_terms, check_structure=data.get('check_structure', False), operator_id=current_user.id
         )
 
         if result['success']:

@@ -6,12 +6,13 @@ from unicodedata import normalize
 from agent.writing_research import outcome_type
 from services.paper_reference_index import PaperReferenceIndex, ReferenceConflict, reviewable_passage
 from services.paper_section_recommendations import recommend_sections
+from services.pdf_reading_contents import LEADER, heading_parts, pdf_outline
 
 
 SHA256 = re.compile(r'[a-f0-9]{64}')
 PDF_LINE = re.compile(r'第([1-9]\d*)页第([1-9]\d*)行')
 CHAPTER = r'^第[一二三四五六七八九十\d]+章'
-CONTENTS_LINE = re.compile(r'[.．…·]{3,}\s*(?:\d+|[IVXLCDM]+)\s*$', re.I)
+CONTENTS_LINE = LEADER
 CHAPTER_PREVIEW = re.compile(CHAPTER + r'\s*(?:[：:]\s*[^。]{0,45}[。；]|首先|主要|详细|介绍|阐述|分析了|为(?:绪论|总结|相关技术|.*设计与实现)|'
                              r'[^。]{0,70}(?:阐述了|论述了|讨论了|介绍了|说明了|总结了|分别对))')
 SETUP_HEADING = re.compile(r'实验(?:环境|设置|设备|平台)|测试(?:环境|设备)|\b(?:experimental setup|experiment environment|hardware setup)\b', re.I)
@@ -43,13 +44,14 @@ def reviewed_outcome(detail, requested):
     return {'requested': requested, 'paper': actual if confirmed else 'unspecified', 'match': match, 'sources': sources}
 
 
-def original_sections(detail, requested):
+def body_locations(detail):
     indexed = {}
     for chunk in detail['chunks']:
         if not reviewable_passage(chunk['section']) or not chunk['text']:
             continue
         first_line, _, body = chunk['text'].partition('\n')
-        if CONTENTS_LINE.search(first_line) or CHAPTER_PREVIEW.match(first_line):
+        if (CONTENTS_LINE.search(first_line) or CHAPTER_PREVIEW.match(first_line)
+                or re.match(r'^0\.\d|^第[一二三四五六七八九十\d]+章\s*[:：]?\s*本章', first_line)):
             continue
         # Older indexes can contain the wrapped first line of a table-of-contents entry.
         lines = body.splitlines()[:12]
@@ -61,6 +63,11 @@ def original_sections(detail, requested):
             body_chars = sum(char.isalnum() for char in body[:400])
             body_rank = 0 if body_chars >= 24 else 1 if body_chars else 2
             indexed.setdefault((first_line, location), (chunk['citation_id'], body_rank))
+    return indexed
+
+
+def original_sections(detail, requested, indexed=None):
+    indexed = body_locations(detail) if indexed is None else indexed
     grouped = {kind: [] for kind in SECTION_KINDS}
     seen = set()
     for head in detail['headings']:
@@ -81,6 +88,39 @@ def original_sections(detail, requested):
     order = ('implementation', 'evaluation', 'method', 'background') if requested == 'application' else (
         'method', 'implementation', 'evaluation', 'background') if requested == 'hybrid' else ('method', 'evaluation', 'implementation', 'background')
     return [row for kind in order for _, row in sorted(grouped[kind], key=lambda item: item[0])]
+
+
+
+
+def reading_contents(inventory, indexed, *, after_page=0):
+    # Match body links by number AND title; a TOC page alone is not a link to the body.
+    body = {}
+    for (title, location), (citation, rank) in indexed.items():
+        parts, position = heading_parts(title), PDF_LINE.fullmatch(location)
+        if not parts or not position or int(position[1]) <= after_page:
+            continue
+        path, name = parts
+        key = path, ''.join(name.split()).casefold()
+        entry = (rank, int(position[1]), int(position[2]), citation, name)
+        body.setdefault(key, []).append(entry)
+    groups, seen = {}, set()
+    headings = [(parts, row.get('page')) for row in inventory if (parts := heading_parts(row['heading']))]
+    if not headings:
+        headings = [((path, min(values)[-1]), None) for (path, _), values in body.items()]
+    for (path, name), target_page in sorted(headings, key=lambda pair: pair[0][0]):
+        key = path, ''.join(name.split()).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        chapter = groups.setdefault(path[0], {'number': path[0], 'title': '', 'sections': []})
+        source = min((entry for entry in body.get(key, ()) if not target_page or entry[1] == target_page), default=None)
+        link = {'page': source[1], 'citation_id': source[3]} if source and source[0] < 2 else {}
+        if len(path) == 1:
+            if not chapter['title']:
+                chapter.update(title=name, **link)
+        else:
+            chapter['sections'].append({'number': '.'.join(map(str, path)), 'title': name, **link})
+    return list(groups.values())
 
 
 def paper_writing_guide(owner, resource_id, expected, requested, *, subject=None, focus=''):
@@ -105,7 +145,14 @@ def paper_writing_guide(owner, resource_id, expected, requested, *, subject=None
     detail = store.get(owner, resource_id)
     if detail['sha256'] != expected or detail['status'] != 'ready':
         raise ReferenceConflict('原文版本已变化，无法查看本次核对对应的写法参考。')
-    sections = original_sections(detail, requested)
+    indexed = body_locations(detail)
+    sections = original_sections(detail, requested, indexed)
+    pdf, path = store.pdf_asset(resource_id)
+    if pdf['sha256'] != expected:
+        raise ReferenceConflict('PDF 版本已变化，请重新打开论文。')
+    entries, last_contents_page = pdf_outline(path, expected)
+    data['contents'] = reading_contents([{'heading': s, 'page': p} for s, p in entries],
+                                        indexed, after_page=last_contents_page) if entries else []
     if subject is not None:
         data['recommendation']['items'] = recommend_sections(sections, detail['chunks'], requested, focus or subject)
     return {**data, 'status': 'ready', 'outcome': reviewed_outcome(detail, requested), 'sections': sections}

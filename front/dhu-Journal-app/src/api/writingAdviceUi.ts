@@ -1,6 +1,9 @@
 import { researchOutcomeLabels, type EvidenceCandidate, type EvidenceCondition, type EvidenceConditionCheck, type EvidenceConditionKind,
-  type EvidenceConditionMode, type EvidenceDecisionReason, type WritingAdviceResult, type WritingEvidenceResult } from './writingRequirementsService'
+  type EvidenceConditionMode, type EvidenceDecisionReason, type WritingAdviceResult, type WritingEvidenceResult, type WritingFields } from './writingRequirementsService'
 import type { OutlineSuggestion, PaperWritingOutline } from './paperReferenceService'
+
+export const writingAdviceSubject = (fields: WritingFields) =>
+  fields.title.trim() || fields.direction.trim() || fields.completed_work?.trim().slice(0, 48) || '未命名研究'
 
 export const evidenceKindLabels: Record<EvidenceConditionKind, string> = { object: '对象 / 场景', method: '方法 / 数据', validation: '验证要求', other: '其他' }
 export const evidenceModeLabels: Record<EvidenceConditionMode, string> = { required: '必须满足', preferred: '优先参考', excluded: '排除' }
@@ -86,6 +89,19 @@ export function adviceHasCitations(result: WritingAdviceResult) {
   if (result.advice.schema_version != null) return !!result.advice.evidence?.length
   return [...result.advice.outline, ...result.advice.suggestions].some(item => item.citation_ids.length > 0)
 }
+export function linkedWritingPassages(result: WritingAdviceResult, item: { evidence_ids?: string[]; citation_ids: string[] }) {
+  if (result.advice.schema_version == null) {
+    return [...new Set(item.citation_ids)].flatMap(id => {
+      const source = result.sources.find(s => s.citation_id === id)
+      return source ? [{ id, source, text: source.excerpt }] : []
+    })
+  }
+  return [...new Set(item.evidence_ids)].flatMap(id => {
+    const evidence = result.advice.evidence?.find(e => e.id === id)
+    const source = evidence && result.sources.find(s => s.citation_id === evidence.citation_id)
+    return source && evidence ? [{ id, source, text: evidence.quote }] : []
+  })
+}
 export function outlineCompletionLabel(result: WritingAdviceResult, chapterIndex: number) {
   if (chapterIndex !== result.advice.outline.length - 1) return ''
   return result.outline_completion === 'closing_added' ? '系统补充'
@@ -104,41 +120,40 @@ export function placementTitle(result: WritingAdviceResult, path: number[]) {
   return title
 }
 
+export function cohortScaleLines(result: WritingAdviceResult) {
+  return (result.cohort_scale?.groups || []).map(({ outcome, example }) => ({
+    label: researchOutcomeLabels[outcome],
+    example: `同类本科样本：${example.pages} 页，参考文献 ${example.total} 篇（中文 ${example.zh} 篇、英文 ${example.en} 篇）。`,
+  }))
+}
+
 export function writingAdviceMarkdown(result: WritingAdviceResult) {
   const { advice, sources, generated_at, fields, reviewed_reference: review } = result
-  const hasPapers = sources.some(source => source.content_kind === 'paper_reference')
   const separated = advice.schema_version != null
   const literal = (text: string) => {
     const runs = text.match(/`+/g) || []
     const fence = '`'.repeat(Math.max(3, ...runs.map(run => run.length + 1)))
     return `${fence}text\n${text}\n${fence}`
   }
-  const citation = (ids: string[]) => ids.length ? `${hasPapers ? '参考原文' : '参考条款'}：${ids.map(id => `[${id}]`).join('、')}` : '通用写作建议'
-  const basis = (ids?: string[]) => '模型建议；' + (ids?.length ? '参考线索：' + ids.join('、') + '（不是原文证实）' : '无关联摘录')
-  const evidenceLines = separated ? ['## 原文摘录', '摘录文字与所列资料片段一致，不代表模型建议的含义已经核验。',
-    ...(advice.evidence?.length ? advice.evidence.flatMap(item => {
-      const source = sources.find(row => row.citation_id === item.citation_id)
-      return [`### ${item.id} · ${source?.content_kind === 'paper_reference' ? '参考论文' : '学校资料'}`, `来源：[${item.citation_id}] ${source?.title || '来源未找到'} · ${source?.section || ''}`, literal(item.quote)]
-    }) : ['本次未选取可核对的原文摘录。'])] : ['旧版建议按段关联引用，未作逐字摘录校验。']
-  const localEvidence = review ? ['## 本地论文核对', `${review.status === 'direct' ? '直接参考' : '仅可借鉴'}：${review.title}`,
-    evidenceDecisionLabels[review.reason], '归档论文片段仅用于本地核对，未发给生成建议的模型。',
-    ...review.checks.map(row => `- ${evidenceModeLabels[row.mode]} · ${row.condition}：${evidenceCheckLabel(row)}${row.matched_term ? ` · 命中词：${row.matched_term}` : ''}${row.citation_id ? ` · [${row.citation_id}] ${row.section || ''}` : ''}`),
-    `来源文件 SHA-256：${review.sha256}`] : []
+  const citations = (item: { evidence_ids?: string[]; citation_ids: string[] }) =>
+    linkedWritingPassages(result, item).flatMap(({ source, text }) => [
+      `${separated ? '引用原文' : '关联片段'}：${inlineLiteral(source.title)} · ${inlineLiteral(source.section)} [${source.citation_id}]`, literal(text)])
+  const localEvidence = review ? ['## 参考论文', `${review.status === 'direct' ? '直接参考' : '仅可借鉴'}：${inlineLiteral(review.title)}`,
+    '论文片段仅作本地核对。'] : []
   const automatic = result.automatic_references
-  const automaticEvidence = automatic ? ['## 本地参考论文',
-    ...(automatic.papers.length ? ['论文由系统在本地筛选。实际用于建议的依据见原文摘录与关联编号。', ...automatic.papers.flatMap(paper => [
-      `### ${evidenceCandidateLabels[paper.status]}：${inlineLiteral(paper.title)}`,
-      ...(paper.work_sections || []).map(row => `- 已完成工作：${inlineLiteral(row.aspect)} → ${inlineLiteral(row.title)}（${inlineLiteral(row.location)}）。${workReadingNote(row.aspect)} [${inlineLiteral(row.citation_id)}]`),
-      ...paper.checks.filter(row => row.status === 'supported' && row.citation_id).map(row =>
-        `- ${inlineLiteral(row.condition)} · ${inlineLiteral(row.section || '')} · [${row.citation_id}]`),
-    ])] : [automatic.status === 'unavailable' ? '本地论文检索暂不可用。' : '按本次需求核对后，没有找到足够的正文依据来推荐论文。'])] : []
+  const automaticEvidence = automatic ? ['## 参考论文',
+    ...(automatic.papers.length ? automatic.papers.flatMap(paper => [
+      `### ${paper.status === 'borrow' ? '仅可借鉴：' : ''}${inlineLiteral(paper.title)}`,
+      ...(paper.work_sections || []).map(row => `- 研究内容：${inlineLiteral(row.aspect)} → ${inlineLiteral(row.title)}（${inlineLiteral(row.location)}）。${workReadingNote(row.aspect)} [${inlineLiteral(row.citation_id)}]`),
+    ]) : [automatic.status === 'unavailable' ? '本地论文检索暂不可用。' : '按本次需求核对后，没有找到足够的正文依据来推荐论文。'])] : []
+  const scaleRows = cohortScaleLines(result)
   return ['# 论文写作建议', `生成时间：${generated_at}`, ...automaticEvidence, ...localEvidence,
-    ...(fields ? ['## 生成时需求', `主题：${fields.title || fields.direction}`, `专业：${fields.discipline || '未填写'}`,
-      `方向：${fields.direction || '未填写'}`, ...(fields.completed_work?.trim() ? ['已完成的工作：', literal(fields.completed_work)] : []),
-      fields.requirements || '未填写具体需求'] : []),
+    ...(fields ? ['## 生成时需求', `论文题目：${fields.title || '未填写'}`, `专业：${fields.discipline || '未填写'}`,
+      `方向：${fields.direction || '未填写'}`, ...(fields.completed_work?.trim() ? ['研究内容与关键技术：', literal(fields.completed_work)] : []),
+      '论文结构问题：', fields.requirements ? literal(fields.requirements) : '未填写'] : []),
     ...(fields?.outcome_type ? [`成果形式：${researchOutcomeLabels[fields.outcome_type]}`] : []),
-    ...(review && !advice.evidence?.length ? [] : evidenceLines), '## 建议章节',
-    ...(result.work_placements ? ['### 已完成工作的章节安排',
+    '## 建议章节', ...(!separated ? ['旧版建议按段关联引用，未作逐字摘录校验。'] : []),
+    ...(result.work_placements ? ['### 研究内容的章节安排',
       ...result.work_placements.mapped.map(row => `- ${inlineLiteral(row.work)}：${row.path.join('.')} ${inlineLiteral(placementTitle(result, row.path))}`),
       ...result.work_placements.needs_review.map(work => `- 需核对位置：${inlineLiteral(work)}`)] : []),
     ...advice.outline.flatMap((chapter, i) => [`### ${chapter.children ? `${i + 1} ` : ''}${chapter.title}`,
@@ -146,13 +161,11 @@ export function writingAdviceMarkdown(result: WritingAdviceResult) {
         ...section.children.map((heading, k) => `##### ${i + 1}.${j + 1}.${k + 1} ${heading.title}`)]),
       ...chapter.points.map(point => `- ${point}`),
       ...(outlineCompletionLabel(result, i) ? [outlineCompletionLabel(result, i)] : []),
-      ...(result.outline_completion === 'closing_added' && i === advice.outline.length - 1 ? [] :
-        [separated ? basis(chapter.evidence_ids) : citation(chapter.citation_ids)])]),
-    '## 结构安排建议', ...advice.suggestions.flatMap(item => [`- ${item.text}`, separated ? basis(item.evidence_ids) : citation(item.citation_ids)]),
-    '## 待确认的问题', ...advice.questions.map(question => `- ${question}`), separated ? '## 本次资料片段快照' : adviceHasCitations(result) ? '## 参考条款快照' : '## 本次提供的资料快照',
-    ...sources.flatMap(source => [`### [${source.citation_id}] ${source.title}`, `${source.section} · ${source.source} · ${source.version}`,
-      `${source.content_kind === 'paper_reference' ? '参考论文，非强制规范' : '学校资料'} · ${source.scope || ''}`, `来源文件 SHA-256：${source.sha256}`, separated ? literal(source.excerpt) : source.excerpt, source.excerpt_truncated ? '（保存的片段已截取，不包含未展示部分）' : '']),
-    review ? '以上模型建议不是原文结论，不能当作本地核对结果。' : adviceHasCitations(result) ? '资料适用版本及优先关系尚未核验；生成建议不等于检测结论。' : sources.length ? '本次建议未引用所提供资料，内容为通用写作建议。' : '本次未检索到可引用规范，内容为通用写作建议。'].join('\n\n')
+      ...citations(chapter)]),
+    ...(scaleRows.length ? ['## 篇幅与参考文献', ...scaleRows.flatMap(row => [
+      ...(scaleRows.length > 1 ? ['### ' + row.label] : []), row.example])] : []),
+    ...(advice.suggestions.length ? ['## 结构安排建议', ...advice.suggestions.flatMap(item => [`- ${item.text}`, ...citations(item)])] : []),
+    review ? '以上模型建议不是原文结论，不能当作本地核对结果。' : result.cohort_scale ? '结构建议不是格式检测结论，样本统计不代替学院要求。' : adviceHasCitations(result) ? '资料适用版本及优先关系尚未核验；生成建议不等于检测结论。' : sources.length ? '本次建议未引用所提供资料，内容为通用写作建议。' : '本次没有可引用的原文片段。'].join('\n\n')
 }
 function downloadMarkdown(text: string, filename: string) {
   const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }))

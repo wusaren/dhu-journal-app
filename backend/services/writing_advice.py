@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
-import re
 import threading
 import time
 from urllib import error as urlerror, request as urlrequest
@@ -19,11 +18,15 @@ from agent.writing_advice_contract import (
     WRITING_MODEL_ERROR_STATUSES, complete_generated_outline, parse_generated_advice, valid_outline_completion, validate_advice_input,
 )
 from services.knowledge_catalog import KnowledgeCatalog
-from agent.writing_outline_work import TASKS, WorkOutlineError, outline_placements, work_plan
+from agent.writing_outline_work import TASKS, WorkOutlineError, outline_placements, explicit_work_plan
+from agent.writing_chapter_layout import CHAPTER_MESSAGE, ChapterClaimError, check_chapter_claims, placement_summary
 from services.writing_automatic_references import automatic_reference_snapshot, has_writing_topic, paper_evidence_for_generation, select_automatic_references
 from services.writing_evidence_review import EvidencePreviewChanged, reviewed_reference
 from services.writing_resource_matches import match_writing_resources, tokens
 from services.writing_advice_history import issue_save_receipt
+from services.writing_cohort_benchmarks import cohort_benchmarks
+from services.paper_reference_index import PaperReferenceIndex
+from services.reference_structure import for_generation
 
 
 class AdviceProblem(Exception):
@@ -41,22 +44,21 @@ WRITING_MODEL_MESSAGES = {
     'model_rejected': '模型服务未接受本次请求，请检查配置的模型名称、服务地址和上游服务状态。',
 }
 OUTLINE_CLOSURE_MESSAGE = '本次未生成完整的论文主体目录和收尾章。请重新预览后生成，无需改写补充说明。'
+EVIDENCE_LINK_MESSAGE = '部分章节与参考原文的对应关系未通过核对，本次未保存建议。可点「重新生成」，无需重新填写需求。'
 
 
-def prepare_payload(owner, fields, query_vector=None, *, standards_only=False):
+def prepare_payload(owner, fields, query_vector=None):
     if not (tokens(fields['title']) or tokens(fields['direction'])):
         raise AdviceProblem(422, 'topic_required', '请先填写具体研究主题或研究方向。')
     matched = match_writing_resources(owner, fields, {'papers': 1, 'standards': 1}, 4, query_vector=query_vector)
     passages = [row for item in matched['groups']['standards']['items'] for row in item['excerpts']]
-    paper_items = [] if standards_only else [item for item in matched['groups']['papers']['items']
+    paper_items = [item for item in matched['groups']['papers']['items']
         if item.get('match_basis') == 'fulltext' and not item['resource'].get('reference_pdf')]
     papers = [row for item in paper_items for row in item['excerpts']]
     catalog = KnowledgeCatalog()
     visible = {row['id']: row for row in catalog.writing_resources(owner) if row.get('index_status') in {'local_fulltext', 'paper_fulltext'}}
     if any(row.get('index_status') == 'local_fulltext' for row in visible.values()):
         structure = (catalog.knowledge.search('论文结构', 4).get('data') or {}).get('matches', [])
-        if standards_only:
-            structure = [row for row in structure if re.search(r'论文主体|正文结构|章节安排|章节组织', row['section'])]
         passages.extend(structure)
     # Unknown outcomes should not be anchored by a single top-ranked research style.
     paper_budget = 2
@@ -76,7 +78,6 @@ def prepare_payload(owner, fields, query_vector=None, *, standards_only=False):
     for row in passages:
         resource = visible.get(row['resource_id'])
         if (not resource or resource.get('reference_pdf') or resource['sha256'] != row['sha256'] or row['citation_id'] in seen
-                or standards_only and resource['kind'] == 'excellent_paper'
                 or resource['kind'] == 'excellent_paper' and row.get('content_kind') != 'paper_reference'
                 or len(sources) >= 4 or remaining < 100):
             continue
@@ -114,15 +115,19 @@ def _automatic_snapshot(owner, scope, fields, selection):
 
 def _research_payload(owner, scope, fields, selection):
     automatic = _automatic_snapshot(owner, scope, fields, selection)
-    payload = {**prepare_payload(owner, fields, standards_only=True), 'outline_depth': 3}
+    payload = {'fields': dict(fields), 'sources': [], 'outline_depth': 3}
     try:
         rows = paper_evidence_for_generation(owner, automatic['papers'], fields)
+        if automatic['papers']:
+            structures = for_generation(PaperReferenceIndex(), automatic['papers'])
+            if structures:
+                payload['reference_structures'] = structures
     except (EvidencePreviewChanged, OSError, ValueError):
         raise AdviceProblem(409, 'review_changed', '参考论文片段已变化，请重新预览。') from None
     if rows:
         sources = [{**{key: str(row[key])[:limit] for key, limit in SOURCE_LIMITS.items()},
                     'excerpt_truncated': row['excerpt_truncated']} for row in rows]
-        payload = {**payload, 'sources': (sources + payload['sources'])[:4], 'require_paper_evidence': True}
+        payload = {**payload, 'sources': sources, 'require_paper_evidence': True}
     # Local recommendations are independent of permission to send excerpts to a model.
     return validate_advice_input(payload), automatic
 
@@ -132,7 +137,7 @@ def preview_advice(owner, fields, semantic_consent=False, scope_owner=None, retr
         if evidence_token or semantic_consent:
             raise ValueError('自动论文筛选仅在本地执行。')
         if not has_writing_topic(fields):
-            raise AdviceProblem(422, 'topic_detail', '你想研究什么具体问题？请用一句话补充题目或研究方向，例如“用历史监控数据检测服务器异常”。不需要先确定算法。')
+            raise AdviceProblem(422, 'topic_detail', '你研究的对象是什么，想解决什么问题？请在“研究内容与关键技术”补充一句，例如“用服务器监控指标识别异常”。已有具体题目或研究方向也可以，不需要先确定算法。')
         selected = select_automatic_references(owner, scope_owner, fields)
         payload, automatic = _research_payload(owner, scope_owner, fields, selected)
         token = _signer().dumps({'owner': str(owner), 'fingerprint': _fingerprint(payload), 'nonce': uuid4().hex,
@@ -239,11 +244,13 @@ def call_writing_core(payload):
                     labels = error.get(key)
                     return {s for s in labels if isinstance(s, str) and s in TASKS} if isinstance(labels, list) else set()
                 detail = str(WorkOutlineError(safe_labels('missing'), safe_labels('extra')))
-                raise AdviceProblem(502, reason, '本次目录未通过已完成工作核对。' + detail + '。请重新预览后生成。') from None
+                raise AdviceProblem(502, reason, '本次目录未通过研究内容核对。' + detail + '。请重新预览后生成。') from None
             if reason == 'advice_outline_closure':
                 raise AdviceProblem(502, reason, OUTLINE_CLOSURE_MESSAGE) from None
+            if reason == 'advice_chapter_claim':
+                raise AdviceProblem(502, reason, CHAPTER_MESSAGE) from None
             if reason == 'advice_evidence_links':
-                raise AdviceProblem(502, reason, '模型未能把建议可靠关联到本次原文依据，本次未生成可用建议。可重新预览后再试。') from None
+                raise AdviceProblem(502, reason, EVIDENCE_LINK_MESSAGE) from None
             raise AdviceProblem(502, 'advice_invalid', '模型返回内容未通过结构或引用校验，本次未生成可用建议。') from None
         raise AdviceProblem(503, 'core_unavailable', '写作建议暂不可用，请确认模型服务已启动、模型配置可用。') from None
     except (urlerror.URLError, TimeoutError, OSError):
@@ -302,13 +309,20 @@ def generate_advice(owner, fields, preview_token, consent, *, history_owner, evi
         if completion is not None:
             result['outline_completion'] = completion
         if payload.get('outline_depth') == 3:
-            mapping = outline_placements(advice, work_plan(payload['fields'].get('completed_work')))
+            check_chapter_claims(advice,payload)
+            placement = placement_summary(advice,payload['fields'])
+            if placement:
+                result['chapter_layout'] = placement
+            mapping = outline_placements(advice, explicit_work_plan(payload['fields'].get('completed_work')))
             if mapping and any(mapping.values()):
                 result['work_placements'] = mapping
         if reference is not None:
             result['reviewed_reference'] = reference
         if automatic is not None:
             result['automatic_references'] = automatic
+            if payload.get('reference_structures'):
+                result['reference_structures'] = payload['reference_structures']
+            result['cohort_scale'] = cohort_benchmarks(payload['fields'].get('outcome_type'))
         identifier = uuid4().hex
         receipt = issue_save_receipt(history_owner, identifier, payload['fields'], result)
         result.update(fields=dict(payload['fields']), generation_id=identifier, save_token=receipt)
@@ -322,13 +336,16 @@ def generate_advice(owner, fields, preview_token, consent, *, history_owner, evi
         raise AdviceProblem(502, 'advice_schema_mismatch', '模型服务返回了旧版建议结构，请重启 Core 服务后重新预览生成；本次未自动重试。') from None
     except EvidenceBasisError:
         cache.finish(nonce)
-        raise AdviceProblem(502, 'advice_evidence_links', '模型未能把建议可靠关联到本次原文依据，本次未生成可用建议。') from None
+        raise AdviceProblem(502, 'advice_evidence_links', EVIDENCE_LINK_MESSAGE) from None
     except WorkOutlineError as exc:
         cache.finish(nonce)
-        raise AdviceProblem(502, 'advice_work_mismatch', f'本次目录未通过已完成工作核对。{exc}。请重新预览后生成。') from None
+        raise AdviceProblem(502, 'advice_work_mismatch', f'本次目录未通过研究内容核对。{exc}。请重新预览后生成。') from None
     except OutlineClosureError:
         cache.finish(nonce)
         raise AdviceProblem(502, 'advice_outline_closure', OUTLINE_CLOSURE_MESSAGE) from None
+    except ChapterClaimError:
+        cache.finish(nonce)
+        raise AdviceProblem(502, 'advice_chapter_claim', CHAPTER_MESSAGE) from None
     except Exception:
         cache.finish(nonce)
         raise AdviceProblem(502, 'advice_invalid', '生成结果未通过结构或引用校验，没有生成可用建议。') from None

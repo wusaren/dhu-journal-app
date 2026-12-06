@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import unicodedata
+from duration_units import MS_PER_UNIT
 
 ROOT = Path(__file__).resolve().parent
 UIE_PYTHON = ROOT.parent / ".venv-uie" / "Scripts" / "python.exe"
@@ -21,13 +22,13 @@ UNIT = re.compile(
     r"mS/cm|g/cm[³3]|mm/s|m/s|L/h|mg/L|mmol/L|μmol/L|mg/mL|"
     r"MPa|GPa|kPa|Pa|kHz|MHz|GHz|Hz|μm|nm|mm|cm|mL|μL|mg|kg|"
     r"Gbps|Mbps|Kbps|TPS|QPS|GiB|MiB|KiB|GB|MB|KB|ms|μs|ns|min|"
-    r"°C|℃|°|％|%|小时|分钟|纳秒|微秒|毫秒|秒|次|倍|度|mol|m|g|s|h|L|V|A|C)"
+    r"°C|℃|°|％|%|个百分点|百分点|小时|分钟|纳秒|微秒|毫秒|秒|次|倍|度|mol|m|g|s|h|L|V|A|C)"
     r"(?![A-Za-z0-9²³/])"
 )
 SENTENCE = re.compile(r"[^。！？；\n]+[。！？；]?")
 RESULT_CUE = re.compile(r"(?P<label>.+?)(?:约为|达到|测得|等于|为)\s*$")
 COMPLEX = re.compile(r"±|[~～–—]|[0-9０-９]\s*(?:至|到|-)\s*[0-9０-９]|[×x]\s*10")
-UNIT_ALIASES = {"纳秒": "ns", "微秒": "μs", "毫秒": "ms", "秒": "s", "分钟": "min", "小时": "h"}
+UNIT_ALIASES = {"纳秒": "ns", "微秒": "μs", "毫秒": "ms", "秒": "s", "分钟": "min", "小时": "h", "个百分点": "百分点"}
 
 
 class ExtractorUnavailable(RuntimeError):
@@ -96,6 +97,8 @@ def adapt_chinese(text, predictions, *, hybrid=True):
             end = unit_match.end() if unit_match else number_end
             unit = unicodedata.normalize("NFKC", unit_match["unit"]) if unit_match else ""
             unit = UNIT_ALIASES.get(unit, unit)
+            if unit in MS_PER_UNIT and re.match(r"[ \t]*[·⋅*/／^²³⁻]", text[end:sentence.end()]):
+                unit = ""  # A prefix of a compound unit is not a scalar duration.
             cue = RESULT_CUE.fullmatch(sentence.group()[:token.start()].strip())
             # This narrow local lane pairs only single scalar statements with identical wording.
             signature = None
@@ -103,7 +106,8 @@ def adapt_chinese(text, predictions, *, hybrid=True):
             if len(found) == 1 and cue and unit and not complex_value:
                 prop = cue["label"].split("的")[-1].strip("，、： ")
                 signature = re.sub(r"\s+", "", text[sentence.start():start] + "{value}"
-                                   + unit + text[end:sentence.end()]).rstrip("。！？；")
+                                   + ("{duration}" if unit in MS_PER_UNIT else unit)
+                                   + text[end:sentence.end()]).rstrip("。！？；")
             items.append({
                 "raw_value": text[start:end], "normalized_value": value, "normalized_unit": unit,
                 "start": start, "end": end, "number_end": number_end,

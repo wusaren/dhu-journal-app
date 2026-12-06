@@ -36,6 +36,15 @@ def backup_database(database):
     return backup
 
 
+def add_download_options(parser, *, required=False):
+    group = parser.add_mutually_exclusive_group(required=required)
+    group.add_argument('--allow-download', dest='allow_download', action='store_true',
+                       help='Allow authenticated users to preview and download the complete PDF.')
+    group.add_argument('--excerpts-only', dest='allow_download', action='store_false',
+                       help='Allow excerpts, not access to the original PDF.')
+    parser.set_defaults(allow_download=None)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', required=True, action='store_true', help='Confirm a local database and files update.')
@@ -44,13 +53,16 @@ def main():
     parser.add_argument('--pdf-catalog', type=Path, default=Path(__file__).parent / 'data/dhu_masters_2025_pdf.json')
     parser.add_argument('--notice-id', help='Identifier of the existing Chinese degree catalog record; requires one PDF.')
     parser.add_argument('--authorization-ref', help='Review record authorizing in-system indexing and excerpt viewing.')
-    parser.add_argument('--allow-download', action='store_true', help='The review explicitly allows the PDF to be downloaded by authenticated users.')
-    parser.add_argument('--allow-model-excerpts', action='store_true', help='The review explicitly allows users to send previewed short excerpts to the configured model.')
+    add_download_options(parser)
+    parser.add_argument('--allow-model-excerpts', action=argparse.BooleanOptionalAction, default=None,
+                        help='Allow previewed KB evidence in generation; separate from download permission.')
     parser.add_argument('--rebuild-embeddings', action='store_true', help='Refresh the offline title/abstract and body indexes after successful linking.')
     parser.add_argument('pdfs', type=Path, nargs='+')
     args = parser.parse_args()
     archive = PaperResources(args.paper_dir)
     if args.notice_id:
+        if args.allow_download is None:
+            parser.error('Choose --excerpts-only or --allow-download for this PDF.')
         if len(args.pdfs) != 1 or not args.authorization_ref:
             parser.error('A notice import needs exactly one PDF and --authorization-ref.')
         try:
@@ -59,7 +71,7 @@ def main():
             parser.error(str(exc))
         if notice['file_type'] != '题录':
             parser.error('--notice-id only accepts a Chinese degree notice record.')
-    elif args.authorization_ref or args.allow_download or args.allow_model_excerpts:
+    elif args.authorization_ref or args.allow_download is not None or args.allow_model_excerpts is not None:
         parser.error('Notice permissions require --notice-id.')
     rows = {Path(row['filename']).stem: row for row in archive.resources() if row['filename']}
     pdf_entries = {}
@@ -91,7 +103,7 @@ def main():
             try:
                 if args.notice_id:
                     changed = index.attach_notice_pdf(key, path, authorization_ref=args.authorization_ref,
-                                                      downloadable=args.allow_download, model_excerpts=args.allow_model_excerpts)
+                                                      downloadable=args.allow_download, model_excerpts=args.allow_model_excerpts is not False)
                 else:
                     changed = index.attach_archive_pdf(key, path) if has_caj else index.add_catalog_pdf(row, path)
                 paper, _ = index.pdf_asset(key)

@@ -1,7 +1,6 @@
 <template>
   <section class="supervisor-students" aria-label="导师查看学生历史">
     <template v-if="!selected">
-      <header><h2>学生检测历史</h2><span>学位论文 · 只读</span></header>
       <el-form class="student-search" @submit.prevent="search">
         <el-input v-model="query" maxlength="50" clearable :prefix-icon="Search" placeholder="输入完整学生账号" aria-label="学生账号" :disabled="loading" />
         <el-button type="primary" :icon="Search" native-type="submit" :loading="loading" :disabled="!query.trim()">查询</el-button>

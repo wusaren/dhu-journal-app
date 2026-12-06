@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import time
 from uuid import uuid4
+from agent.decision import CHECK_ACTIONS
 
 
 logger = logging.getLogger(__name__)
@@ -177,7 +178,7 @@ class AgentTaskStore:
         return self._check_result(owner_id, file_id, action, task_id)
 
     def _check_result(self, owner_id, file_id, action, task_id=None):
-        if type(file_id) is not int or action not in {"format_check", "term_check"}:
+        if type(file_id) is not int or action not in CHECK_ACTIONS:
             return None
         scope = " AND t.task_id=?" if task_id is not None else ""
         params = (str(owner_id), file_id, action)
@@ -223,10 +224,10 @@ class AgentTaskStore:
                         or any(not self._carried_result(db, owner_id, file_id, name, source)
                                for name, source in plan["carried"].items())):
                     return {"success": False, "message": "检查计划与论文或历史结果不匹配。"}
-            if action in {"format_check", "term_check"}:
+            if action in CHECK_ACTIONS:
                 busy = db.execute("SELECT task_id FROM agent_tool_runs WHERE file_id=? "
-                                  "AND action IN ('format_check', 'term_check') AND status IN ('running','uncertain') LIMIT 1",
-                                  (file_id,)).fetchone()
+                                  "AND action IN (?,?,?,?) AND status IN ('running','uncertain') LIMIT 1",
+                                  (file_id, *CHECK_ACTIONS)).fetchone()
                 if busy or self._unresolved_plan_for_file(db, owner_id, file_id):
                     return {"success": False, "status": "in_progress", "recoverable": True,
                             "message": "这篇论文另有检查仍在处理，请先查询原任务状态。"}
@@ -259,8 +260,8 @@ def successful_check_results(snapshot):
         return {}
     known = (snapshot.get("response") or {}).get("tool_result") or {}
     results = dict(snapshot.get("carried") or {})
-    results.update({action: known[action] for action in {"format_check", "term_check"}
+    results.update({action: known[action] for action in CHECK_ACTIONS
                     if isinstance(known.get(action), dict) and known[action].get("success") is True})
     results.update({item["action"]: item["result"] for item in snapshot["tools"]
-                    if item["action"] in {"format_check", "term_check"} and item["status"] == "succeeded"})
+                    if item["action"] in CHECK_ACTIONS and item["status"] == "succeeded"})
     return results

@@ -70,7 +70,7 @@
         </main>
 
         <aside v-if="showAgentPanel" v-show="agentVisibility === 'open'" id="agent-sidebar" class="agent-aside" aria-label="论文助手">
-          <AgentChatPanel :key="agentOwner" ref="agentPanel" :active="agentVisibility === 'open'"
+          <AgentChatPanel :key="agentOwner" ref="agentPanel" :owner="agentOwner" :active="agentVisibility === 'open'"
             @collapse="hideAgent('collapsed')" @close="hideAgent('closed')" />
         </aside>
         <aside v-if="showAgentPanel && agentVisibility === 'collapsed'" class="agent-rail" aria-label="已收起的论文助手">
@@ -79,7 +79,7 @@
               <el-icon><DArrowLeft /></el-icon>
             </button>
           </el-tooltip>
-          <el-tooltip :content="fileStore.requestInFlight ? '助手正在处理' : '论文助手'" placement="left">
+          <el-tooltip :content="fileStore.requestInFlight ? '助手正在处理' : pageHint ? pageHint.snapshot.area + '：' + pageHint.snapshot.phase : '论文助手'" placement="left">
             <button class="agent-rail-button" aria-label="打开已收起的助手" @click="openAgentPanel">
               <el-icon :class="{ 'is-loading': fileStore.requestInFlight }"><component :is="fileStore.requestInFlight ? Loading : ChatDotRound" /></el-icon>
             </button>
@@ -98,6 +98,7 @@ import { User, SwitchButton, ChatDotRound, DArrowLeft, Loading, School, Reading,
 import { authService } from '@/api/authService'
 import AgentChatPanel from '@/components/AgentChatPanel.vue'
 import { useAgentFileStore } from '@/stores/agentFileStore'
+import { assistantOpenRequest, usePageAssistant } from '@/composables/usePageAssistant'
 import universityMark from '@/assets/dhu.png'
 
 const route = useRoute()
@@ -118,6 +119,7 @@ const agentVisibility = ref<'open' | 'collapsed' | 'closed'>(initialAgentVisibil
 const agentLauncher = ref<HTMLButtonElement | null>(null)
 const agentPanel = ref<InstanceType<typeof AgentChatPanel> | null>(null)
 const agentOwner = computed(() => String(currentUser.value?.id ?? currentUser.value?.username ?? ''))
+const pageHint = usePageAssistant(() => agentOwner.value)
 const openAgentPanel = async () => {
   agentVisibility.value = 'open'
   await nextTick()
@@ -129,6 +131,7 @@ const hideAgent = async (state: 'collapsed' | 'closed') => {
   agentLauncher.value?.focus()
 }
 watch(agentOwner, () => { agentVisibility.value = initialAgentVisibility() })
+watch(assistantOpenRequest, () => { void openAgentPanel() })
 watch(() => fileStore.selectionRevision, () => {
   if (fileStore.currentFile) void openAgentPanel()
 })

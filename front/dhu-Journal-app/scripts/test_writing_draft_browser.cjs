@@ -44,7 +44,7 @@ async function main() {
         knowledgeFailure = false
         await page.locator('.writing-references').getByRole('button', { name: '重试', exact: true }).click()
         await page.getByText('暂无已收录的优秀论文', { exact: true }).waitFor()
-        const title = page.getByRole('textbox', { name: '论文题目或研究主题', exact: true })
+        const title = page.getByRole('textbox', { name: '论文题目', exact: true })
         assert.equal(await page.getByRole('button', { name: '保存需求', exact: true }).isDisabled(), true)
         await title.fill('人工验收：论文写作需求')
         await page.getByText('更改未保存', { exact: true }).waitFor()
@@ -54,7 +54,7 @@ async function main() {
         await confirmation.getByText('写作需求尚未保存到当前账号。确定暂不保存并离开吗？', { exact: true }).waitFor()
         await confirmation.getByRole('button', { name: '返回继续编辑', exact: true }).click()
         assert.equal(await title.inputValue(), '人工验收：论文写作需求')
-        await page.getByRole('textbox', { name: '希望梳理的结构问题', exact: true }).fill('人工验收：希望参考章节结构和参考文献组织。')
+        await page.getByRole('textbox', { name: '论文结构问题', exact: true }).fill('人工验收：希望参考章节结构和参考文献组织。')
         await page.locator('.writing-main input[type=file]').setInputFiles({ name: '人工写作需求.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from('Artificial attachment name only') })
         await page.locator('.requirement-attachment').getByText(/已上传并解析/).waitFor()
         await page.getByRole('button', { name: '保存需求', exact: true }).click()

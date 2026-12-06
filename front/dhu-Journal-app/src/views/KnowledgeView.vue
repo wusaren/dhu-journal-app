@@ -1,8 +1,9 @@
 <template>
   <section class="knowledge-view">
+    <div v-show="!paperPreview">
     <header class="knowledge-header">
       <div><h2>知识库</h2><div class="catalog-status"><span>已收录 {{ totalResources }} 份资料</span><span>规范索引：{{ indexedResources }} 份</span><span v-if="indexedPapers">论文正文：{{ indexedPapers }} 份</span></div></div>
-      <div class="header-actions"><el-button v-if="catalogState.fromWriting" :icon="ArrowLeft" :disabled="mutating" @click="returnToWriting">返回写作指导</el-button><el-button v-if="canManage" :icon="EditPen" :disabled="mutating" @click="reviewOpen = true">成果形式审核</el-button><el-button v-if="canManage" type="primary" :icon="Plus" :disabled="mutating" @click="openUpload">添加资料</el-button></div>
+      <div class="header-actions"><el-button v-if="catalogState.fromWriting" :icon="ArrowLeft" :disabled="mutating" @click="returnToWriting">返回写作指导</el-button><el-button v-if="canManage" type="primary" :icon="Plus" :disabled="mutating" @click="openUpload">添加资料</el-button></div>
     </header>
     <section v-if="indexedResources" class="clause-search" aria-label="规范条款检索">
       <form @submit.prevent="searchClauses"><el-input v-model="clauseQuery" :prefix-icon="Search" clearable maxlength="200" placeholder="检索摘要、正文字体、参考文献等条款" aria-label="规范条款关键词" /><el-tooltip content="检索条款"><el-button :icon="Search" :loading="clauseLoading" native-type="submit" aria-label="检索条款" /></el-tooltip></form>
@@ -27,16 +28,19 @@
     <el-alert v-if="error" :title="error" type="error" :closable="false" class="catalog-error" />
     <el-table v-loading="loading" :data="resources" class="resource-table" row-key="id" empty-text="暂无资料">
       <el-table-column label="资料名称" min-width="220">
-        <template #default="{ row }"><div class="resource-title"><el-icon><Document /></el-icon><button @click="preview(row)">{{ row.title }}</button></div><div v-if="row.index_status !== 'local_fulltext'" class="resource-description">{{ row.description || row.filename }}</div><div class="resource-meta"><span>{{ row.kind_name }}</span><span>{{ resourceStatus(row) }}</span><span v-if="row.catalog_match === 'semantic'">语义匹配</span><span v-if="outcomeLabel(row)">{{ outcomeLabel(row) }}</span></div></template>
+        <template #default="{ row }"><div class="resource-title"><el-icon><Document /></el-icon><button @click="preview(row)">{{ row.title }}</button></div><div v-if="row.index_status !== 'local_fulltext' && row.paper?.provenance !== 'local_cohort'" class="resource-description">{{ row.description || row.filename }}</div><div class="resource-meta"><span>{{ row.kind_name }}</span><span>{{ resourceStatus(row) }}</span><span v-if="row.catalog_match === 'semantic'">语义匹配</span></div></template>
       </el-table-column>
       <el-table-column label="来源 / 版本" min-width="145">
         <template #default="{ row }"><div class="source-name">{{ row.source }}</div><div class="resource-description">{{ row.version || '未标注版本' }}</div></template>
       </el-table-column>
       <el-table-column label="文件" width="110"><template #default="{ row }"><div>{{ row.reference_pdf && row.file_type === 'CAJ' ? 'CAJ / PDF' : row.file_type }}</div><div v-if="row.file_type !== '题录'" class="resource-description">{{ row.reference_pdf ? `${row.reference_pdf.page_count} 页` : fileSize(row.size) }}</div></template></el-table-column>
-      <el-table-column label="操作" width="108" align="right">
+      <el-table-column label="操作" width="118" align="right">
         <template #default="{ row }"><div class="resource-actions">
-          <el-tooltip content="查看资料" :show-after="300"><el-button text circle :icon="View" :aria-label="`查看${row.title}`" @click="preview(row)" /></el-tooltip>
-          <el-tooltip v-if="knowledgeOriginalUrl(row)" content="下载原件" :show-after="300"><el-button text circle :icon="Download" :aria-label="`下载${row.title}`" @click="download(row)" /></el-tooltip>
+          <PaperOriginalActions v-if="row.reference_pdf || row.file_type === 'PDF'" icons-only :resource="row" :resource-id="row.id" :title="row.title" />
+          <template v-else>
+            <el-tooltip :content="row.file_type === '题录' ? '查看题录' : '预览资料'" :show-after="300"><el-button text circle :icon="View" :aria-label="`查看${row.title}`" @click="preview(row)" /></el-tooltip>
+            <el-tooltip v-if="knowledgeOriginalUrl(row)" content="下载原件" :show-after="300"><el-button text circle :icon="Download" :aria-label="`下载${row.title}`" @click="download(row)" /></el-tooltip>
+          </template>
           <el-tooltip v-if="row.can_remove && canManage" content="移出目录" :show-after="300"><el-button text circle :icon="Delete" :loading="removingId === row.id" :disabled="mutating" :aria-label="`移除${row.title}`" @click="remove(row)" /></el-tooltip>
         </div></template>
       </el-table-column>
@@ -44,19 +48,20 @@
     </el-table>
     <div v-if="!error" class="catalog-pagination"><span>{{ total }} 份资料</span><el-pagination v-model:current-page="page" :page-size="20" :total="total" :disabled="loading || mutating" :pager-count="5" layout="prev, pager, next" small @current-change="changePage" /></div>
 
+    </div>
     <KnowledgeUploadDialog v-model="uploadOpen" :category="category" :kind="kind || ''" :categories="categories" @busy="uploadBusy = $event" @dirty="uploadDirty = $event" @created="uploaded" @review="reviewUpload" />
 
-    <el-drawer v-model="previewOpen" :title="detail?.resource.title || '资料详情'" size="min(740px, 100vw)" append-to-body :before-close="closePaperPreview" @closed="closePreview">
+    <KnowledgePreviewFrame v-model="previewOpen" :title="detail?.resource.title || previewResource?.title || '资料详情'" :paper="paperPreview" :before-close="closePaperPreview" @ask="requestPageAssistant" @closed="closePreview">
       <div v-loading="previewLoading" class="knowledge-preview">
         <div v-if="previewError" class="preview-error" role="alert"><span>{{ previewError }}</span><el-button :icon="Refresh" @click="loadPreview">重试</el-button></div>
         <template v-if="detail"><dl class="preview-metadata"><div><dt>资料类型</dt><dd>{{ detail.resource.kind_name }}</dd></div><div><dt>来源</dt><dd>{{ detail.resource.source }}</dd></div><div><dt>版本</dt><dd>{{ detail.resource.version || '未标注' }}</dd></div><div><dt>性质</dt><dd>{{ detail.resource.index_status === 'local_fulltext' ? '学校资料' : detail.resource.validation }}</dd></div><div><dt>可见范围</dt><dd>{{ detail.resource.shared ? '已登录用户' : '仅上传者' }}</dd></div><div><dt>更新时间</dt><dd>{{ new Date(detail.resource.created_at).toLocaleString('zh-CN') }}</dd></div></dl>
-          <p v-if="detail.resource.description && detail.resource.index_status !== 'local_fulltext'" class="preview-description">{{ detail.resource.description }}</p>
-          <div class="preview-heading"><h3>{{ detail.kind === 'paper' ? '论文信息' : '资料内容' }}</h3><div v-if="detail.resource.file_type !== '题录'" class="preview-paper-actions"><el-button v-if="detail.resource.paper" :icon="Reading" size="small" :disabled="paperBusy" @click="showGuide(detail.resource)">写法参考</el-button><el-button v-if="knowledgeOriginalUrl(detail.resource)" :icon="Download" size="small" @click="download(detail.resource)">{{ detail.resource.reference_pdf ? `下载 ${detail.resource.file_type}` : '下载原件' }}</el-button></div></div>
+          <p v-if="detail.resource.description && detail.resource.index_status !== 'local_fulltext' && detail.resource.paper?.provenance !== 'local_cohort'" class="preview-description">{{ detail.resource.description }}</p>
+          <div class="preview-heading"><h3>{{ detail.kind === 'paper' ? '论文信息' : '资料内容' }}</h3><div v-if="detail.resource.file_type !== '题录'" class="preview-paper-actions"><el-button v-if="detail.resource.paper" :icon="Reading" size="small" :disabled="paperBusy" @click="showGuide(detail.resource)">写法参考</el-button><PaperOriginalActions icons-only v-if="detail.resource.reference_pdf || detail.resource.file_type === 'PDF'" :resource="detail.resource" :resource-id="detail.resource.id" :title="detail.resource.title" /><el-tooltip v-if="(!detail.resource.reference_pdf && detail.resource.file_type !== 'PDF' || detail.resource.file_type === 'CAJ') && knowledgeOriginalUrl(detail.resource)" :content="'下载 ' + detail.resource.file_type"><el-button text circle :icon="Download" :aria-label="'下载 ' + detail.resource.file_type + '：' + detail.resource.title" @click="download(detail.resource)" /></el-tooltip></div></div>
           <form v-if="detail.pagination" class="content-toolbar" @submit.prevent="searchPreview"><el-input v-model="previewQuery" clearable placeholder="词项关键词" aria-label="资源内容关键词" maxlength="100" @clear="searchPreview" /><el-button :icon="Search" native-type="submit" :loading="previewLoading" aria-label="搜索资源内容" /></form>
           <section v-if="detail.kind === 'paper' && detail.resource.paper" class="paper-details" aria-label="论文书目信息">
             <dl class="preview-metadata">
-              <div><dt>作者</dt><dd>{{ detail.resource.paper.authors?.join('、') || detail.resource.paper.author }}</dd></div>
-              <div><dt>研究领域</dt><dd>{{ detail.resource.paper.discipline }}</dd></div>
+              <div v-if="detail.resource.paper.author || detail.resource.paper.authors?.length"><dt>作者</dt><dd>{{ detail.resource.paper.authors?.join('、') || detail.resource.paper.author }}</dd></div>
+              <div v-if="detail.resource.paper.discipline"><dt>研究领域</dt><dd>{{ detail.resource.paper.discipline }}</dd></div>
               <template v-if="detail.resource.paper.venue">
                 <div><dt>发表来源 / 年份</dt><dd>{{ detail.resource.paper.venue }} · {{ detail.resource.paper.year }}</dd></div>
                 <div><dt>开放许可</dt><dd><a :href="safeSourceUrl(detail.resource.paper.license_url)" target="_blank" rel="noopener noreferrer">{{ detail.resource.paper.license }}</a></dd></div>
@@ -67,6 +72,10 @@
                   <div><dt>论文年份</dt><dd>{{ detail.resource.paper.year }}</dd></div>
                   <div><dt>收录状态</dt><dd>{{ detail.resource.paper.selection_status }}</dd></div>
                 </template>
+                <template v-else-if="detail.resource.paper.provenance === 'local_cohort'">
+                  <div><dt>年级</dt><dd>{{ detail.resource.version }}</dd></div>
+                  <div v-if="outcomeLabel(detail.resource)"><dt>论文分类</dt><dd>{{ outcomeLabel(detail.resource) }}</dd></div>
+                </template>
                 <template v-else>
                   <div><dt>评选年度</dt><dd>{{ detail.resource.paper.selection_year }} 年度</dd></div>
                   <div><dt>名单状态</dt><dd>{{ detail.resource.paper.selection_status }}</dd></div>
@@ -75,20 +84,19 @@
               </template>
             </dl>
             <div v-if="selectionUrl" class="paper-reference"><span>{{ detail.resource.paper.venue ? '原文来源' : '收录依据' }}</span><a :href="selectionUrl" target="_blank" rel="noopener noreferrer">{{ detail.resource.paper.selection_title || '查看出版页面' }}<el-icon><Link /></el-icon></a></div>
-            <dl class="paper-availability"><div><dt>原件</dt><dd>{{ detail.resource.file_type === '题录' ? '仅收录题录，无本地原文' : `${detail.resource.file_type} · 已归档` }}</dd></div><div v-if="detail.resource.reference_pdf"><dt>PDF 正文</dt><dd>{{ detail.resource.reference_pdf.page_count }} 页 <el-button v-if="detail.resource.file_type === 'CAJ'" text :icon="Download" @click="downloadReferencePdf(detail.resource)">下载 PDF</el-button></dd></div><div v-else-if="detail.resource.file_type === 'CAJ'"><dt>在线正文</dt><dd>暂不支持 CAJ 预览</dd></div><div><dt>全文索引</dt><dd>{{ detail.resource.reference_pdf ? '已建立本地索引' : '未建立' }}</dd></div><div v-if="detail.resource.reference_pdf?.model_excerpts === false"><dt>使用范围</dt><dd>库内查看摘录，不作为发送给模型的资料</dd></div></dl>
+            <dl class="paper-availability"><div><dt>原件</dt><dd>{{ detail.resource.file_type === '题录' ? '仅收录题录，无本地原文' : `${detail.resource.file_type} · 已归档` }}</dd></div><div v-if="detail.resource.reference_pdf"><dt>PDF 正文</dt><dd>{{ detail.resource.reference_pdf.page_count }} 页</dd></div><div v-else-if="detail.resource.file_type === 'CAJ'"><dt>在线正文</dt><dd>暂不支持 CAJ 预览</dd></div><div><dt>全文索引</dt><dd>{{ detail.resource.reference_pdf ? '已建立本地索引' : '未建立' }}</dd></div><div v-if="detail.resource.reference_pdf?.model_excerpts === false"><dt>使用范围</dt><dd>库内查看摘录，不作为发送给模型的资料</dd></div></dl>
           </section>
           <pre v-else-if="detail.kind === 'text'" class="document-text">{{ detail.text || '文件中未读取到可预览的文本。' }}</pre>
           <div v-else-if="detail.kind === 'table'" class="preview-table"><table><tbody><tr v-for="(row, index) in detail.rows" :key="index"><td v-for="(cell, column) in row" :key="column">{{ cell }}</td></tr></tbody></table></div>
-          <el-empty v-else description="此格式暂不提供内容预览"><el-button :icon="Download" @click="download(detail.resource)">下载原件</el-button></el-empty>
+          <el-empty v-else description="此格式暂不提供内容预览" />
           <div v-if="detail.pagination" class="content-pagination"><span>{{ detail.pagination.total ? `共 ${detail.pagination.total.toLocaleString()} 条` : '没有匹配的词项' }}</span><el-pagination v-model:current-page="previewPage" :page-size="detail.pagination.limit" :total="detail.pagination.total" :pager-count="5" layout="prev, pager, next" small @current-change="loadPreview" /></div>
           <p v-if="detail.truncated" class="truncation-note">仅展示部分内容，完整内容以原件为准。</p>
-          <KnowledgePaperProfile v-if="detail.resource.kind === 'excellent_paper' && (detail.resource.reference_pdf || !detail.resource.paper && ['DOCX', 'PDF', 'TXT', 'MD'].includes(detail.resource.file_type.toUpperCase()))" :key="detail.resource.id" :resource="detail.resource" :editable="canManage && detail.resource.can_remove" :can-review-outcome="canManage && !!detail.resource.reference_pdf" @busy="paperBusy = $event" @dirty="paperDirty = $event" @changed="load" />
+          <KnowledgePaperProfile v-if="detail.resource.kind === 'excellent_paper' && (detail.resource.reference_pdf || !detail.resource.paper && ['DOCX', 'PDF', 'TXT', 'MD'].includes(detail.resource.file_type.toUpperCase()))" :key="detail.resource.id" :resource="detail.resource" :editable="canManage && detail.resource.can_remove" @busy="paperBusy = $event" @dirty="paperDirty = $event" @changed="load" />
         </template>
       </div>
-    </el-drawer>
+    </KnowledgePreviewFrame>
     <KnowledgeExcerpt v-model="excerptOpen" :citation-id="excerptId" />
-    <PaperWritingGuide v-model="guideOpen" :target="guideTarget" />
-    <PaperOutcomeReviewQueue v-if="canManage" v-model="reviewOpen" @busy="reviewBusy = $event" @dirty="reviewDirty = $event" @changed="load" />
+    <PaperWritingGuide v-model="guideOpen" :target="guideTarget"><template #actions><el-button :icon="ChatDotRound" @click="guideOpen = false; requestPageAssistant()">询问这篇论文</el-button></template></PaperWritingGuide>
   </section>
 </template>
 
@@ -96,17 +104,19 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowLeft, Collection, Delete, Document, Download, EditPen, Link, Plus, Reading, Refresh, RefreshLeft, Search, View } from '@element-plus/icons-vue'
+import { ArrowLeft, ChatDotRound, Collection, Delete, Document, Download, Link, Plus, Reading, Refresh, RefreshLeft, Search, View } from '@element-plus/icons-vue'
 import { knowledgeOriginalUrl, knowledgeService } from '@/api/knowledgeService'
+import PaperOriginalActions from '@/components/PaperOriginalActions.vue'
 import type { KnowledgeCategory, KnowledgePreview, KnowledgeResource, KnowledgeSearchResult } from '@/api/knowledgeService'
 import KnowledgeExcerpt from '@/components/KnowledgeExcerpt.vue'
+import KnowledgePreviewFrame from '@/components/KnowledgePreviewFrame.vue'
 import KnowledgeUploadDialog from '@/components/KnowledgeUploadDialog.vue'
 import KnowledgePaperProfile from '@/components/KnowledgePaperProfile.vue'
 import PaperWritingGuide from '@/components/PaperWritingGuide.vue'
-import PaperOutcomeReviewQueue from '@/components/PaperOutcomeReviewQueue.vue'
 import type { WritingGuideTarget } from '@/api/paperReferenceService'
 import { knowledgeQuery, readKnowledgeQuery, safeSourceUrl, type KnowledgeCatalogState } from '@/api/knowledgeCatalogUi'
 import { researchOutcomeLabels } from '@/api/writingRequirementsService'
+import { requestPageAssistant, usePageAssistantSource } from '@/composables/usePageAssistant'
 
 const categories = ref<KnowledgeCategory[]>([
   { id: 'templates', name: '模板与参考论文', kinds: [] }, { id: 'terms', name: '专业术语库', kinds: [] },
@@ -172,7 +182,8 @@ const returnToWriting = () => { void router.push({ path: '/degree-papers', query
 const fileSize = (size: number) => size < 1024 ? `${size} B` : size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`
 const outcomeLabel = (row: KnowledgeResource) => {
   const kind = row.reference_pdf && row.paper_profile?.outcome_type
-  return kind && kind !== 'unspecified' ? researchOutcomeLabels[kind] : ''
+  if (kind && kind !== 'unspecified') return '成果形式：' + researchOutcomeLabels[kind]
+  return row.paper?.provenance === 'local_cohort' && row.paper.outcome_hint ? '名单分类：' + row.paper.outcome_hint : ''
 }
 const resourceStatus = (row: KnowledgeResource) => {
   if (row.index_status === 'paper_fulltext') return row.vector_status === 'ready' ? '正文与语义索引已建立' : '已解析正文'
@@ -186,58 +197,69 @@ const download = (row: KnowledgeResource) => {
   const url = knowledgeOriginalUrl(row)
   if (url) window.open(url, '_blank', 'noopener,noreferrer')
 }
-const downloadReferencePdf = (row: KnowledgeResource) => {
-  if (row.reference_pdf) window.open(knowledgeService.downloadUrl(row.id, row.reference_pdf.sha256, 'PDF'), '_blank', 'noopener,noreferrer')
-}
 
 const uploadOpen = ref(false), uploadBusy = ref(false), uploadDirty = ref(false), removingId = ref('')
 const paperBusy = ref(false), paperDirty = ref(false)
-const reviewOpen = ref(false), reviewDirty = ref(false), reviewBusy = ref(false)
-const mutating = computed(() => uploadBusy.value || !!removingId.value || paperBusy.value || reviewBusy.value)
-watch(canManage, value => { if (!value) reviewOpen.value = false })
+const mutating = computed(() => uploadBusy.value || !!removingId.value || paperBusy.value)
 const openUpload = () => { if (canManage.value && !mutating.value) uploadOpen.value = true }
 const locateUpload = (row: Pick<KnowledgeResource, 'category' | 'kind' | 'title'>) => navigate({ ...catalogState.value, category: row.category, kind: row.kind, q: row.title, year: '', file_type: '', page: 1 })
 const uploaded = async (row: KnowledgeResource) => { uploadOpen.value = false; uploadDirty.value = false; await locateUpload(row); await preview(row) }
 const reviewUpload = async (row: Pick<KnowledgeResource, 'category' | 'kind' | 'title'>) => { uploadOpen.value = false; uploadDirty.value = false; await locateUpload(row) }
 const allowNavigation = async () => {
   if (mutating.value) { ElMessage.warning('资料操作尚未完成，请等待结果。'); return false }
-  if (paperDirty.value || reviewDirty.value) { try { await ElMessageBox.confirm('论文标注尚未确认，确定离开？', '未保存标注', { confirmButtonText: '离开', cancelButtonText: '继续标注' }); paperDirty.value = false; reviewDirty.value = false; reviewOpen.value = false } catch { return false } }
+  if (paperDirty.value) { try { await ElMessageBox.confirm('论文资料修改尚未保存，确定离开？', '未保存修改', { confirmButtonText: '离开', cancelButtonText: '继续编辑' }); paperDirty.value = false } catch { return false } }
   if (!uploadOpen.value || !uploadDirty.value) return
   try { await ElMessageBox.confirm('离开将关闭资料窗口，请先确认上传状态和未保存内容。', '离开资料窗口', { confirmButtonText: '关闭并离开', cancelButtonText: '继续填写', type: 'warning' }); uploadOpen.value = false; uploadDirty.value = false }
   catch { return false }
 }
 onBeforeRouteLeave(allowNavigation)
 onBeforeRouteUpdate(allowNavigation)
-const warnBeforeUnload = (event: BeforeUnloadEvent) => { if (mutating.value || paperDirty.value || reviewDirty.value || uploadOpen.value && uploadDirty.value) { event.preventDefault(); event.returnValue = '' } }
+const warnBeforeUnload = (event: BeforeUnloadEvent) => { if (mutating.value || paperDirty.value || uploadOpen.value && uploadDirty.value) { event.preventDefault(); event.returnValue = '' } }
 onMounted(() => window.addEventListener('beforeunload', warnBeforeUnload))
 const previewOpen = ref(false), previewLoading = ref(false), previewError = ref(''), detail = ref<KnowledgePreview | null>(null)
+const previewResource = shallowRef<KnowledgeResource | null>(null)
+const paperPreview = computed(() => previewOpen.value && previewResource.value?.kind === 'excellent_paper')
+usePageAssistantSource(() => {
+  const paper = detail.value?.resource || previewResource.value
+  if (paperPreview.value && paper) return {
+    snapshot: { area: '知识库', phase: '解读参考论文', selection: [], paper: paper.title,
+      knowledge_paper: { resource_id: paper.id, sha256: paper.reference_pdf?.sha256 ?? paper.sha256 } },
+    message: '回答只引用当前论文的目录和已定位原文。'
+  }
+  const group = categories.value.find(item => item.id === category.value)?.name || '资料目录'
+  const type = currentKinds.value.find(item => item.id === kind.value)?.name
+  const phase = guideOpen.value ? '查看论文结构' : previewOpen.value ? '查看资料详情' : '浏览资料'
+  return { snapshot: { area: '知识库', phase, selection: type ? [group, type] : [group] },
+    message: category.value === 'terms' ? '可在术语资料中检索词项；词项出现过不等于它是标准术语。'
+      : category.value === 'standards' ? '核对具体要求时，可以打开对应的规范条款。' : '可查看参考论文的目录，比较章节安排。' }
+})
 const previewQuery = ref(''), previewPage = ref(1)
 const previewPageSize = 10
-let previewResource: KnowledgeResource | null = null
 let previewNumber = 0
 const selectionUrl = computed(() => safeSourceUrl(detail.value?.resource.paper?.source_url || detail.value?.resource.paper?.selection_url))
 const preview = async (row: KnowledgeResource) => {
   if (mutating.value) return
   if (paperDirty.value && await allowNavigation() === false) return
-  previewResource = row; previewQuery.value = ''; previewPage.value = 1
+  previewResource.value = row; previewQuery.value = ''; previewPage.value = 1
   detail.value = null; previewOpen.value = true
   await loadPreview()
 }
 const loadPreview = async () => {
-  if (!previewResource) return
+  const current = previewResource.value
+  if (!current) return
   const number = ++previewNumber
   previewError.value = ''; previewLoading.value = true
   try {
-    const response = await knowledgeService.preview(previewResource.id, { q: previewQuery.value.trim(), offset: (previewPage.value - 1) * previewPageSize, limit: previewPageSize })
+    const response = await knowledgeService.preview(current.id, { q: previewQuery.value.trim(), offset: (previewPage.value - 1) * previewPageSize, limit: previewPageSize })
     if (number !== previewNumber) return
-    if (!response?.success || !response.data || response.data.resource?.id !== previewResource?.id) throw new Error('资料预览失败，请重试。')
+    if (!response?.success || !response.data || response.data.resource?.id !== current.id) throw new Error('资料预览失败，请重试。')
     detail.value = response.data
   }
   catch (failure: any) { if (number === previewNumber) { detail.value = null; previewError.value = failure.message || '资料预览失败' } }
   finally { if (number === previewNumber) previewLoading.value = false }
 }
 const searchPreview = () => { previewPage.value = 1; void loadPreview() }
-const closePreview = () => { previewNumber++; previewResource = null; detail.value = null; previewError.value = ''; previewLoading.value = false; guideOpen.value = false; guideTarget.value = null }
+const closePreview = () => { if (previewOpen.value) return; previewNumber++; previewResource.value = null; detail.value = null; previewError.value = ''; previewLoading.value = false; guideOpen.value = false; guideTarget.value = null }
 const closePaperPreview = async (done: () => void) => { if (mutating.value) return; if (paperDirty.value && await allowNavigation() === false) return; paperDirty.value = false; done() }
 const remove = async (row: KnowledgeResource) => {
   if (mutating.value || !canManage.value || !row.can_remove) return
@@ -256,6 +278,7 @@ const remove = async (row: KnowledgeResource) => {
 }
 watch(() => route.query, params => {
   if (route.path !== '/knowledge') return
+  if (previewOpen.value) { previewOpen.value = false; closePreview() }
   const state = readKnowledgeQuery(params); catalogState.value = state
   category.value = state.category; kind.value = state.kind; query.value = state.q; page.value = state.page
   year.value = state.year; fileType.value = state.file_type
@@ -298,7 +321,7 @@ onUnmounted(() => { requestNumber++; previewNumber++; window.removeEventListener
 .resource-meta { display: flex; flex-wrap: wrap; gap: 4px 9px; color: #606b76; font-size: 13px; margin-top: 4px; }
 .resource-table { font-size: 15px; }
 .resource-table :deep(td.el-table__cell) { padding: 8px 0; vertical-align: top; }
-.resource-actions { display: flex; justify-content: flex-end; }
+.resource-actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
 .resource-actions .el-button + .el-button { margin-left: 0; }
 .source-name { overflow-wrap: anywhere; }
 .catalog-pagination { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; font-size: 13px; color: #626e79; }

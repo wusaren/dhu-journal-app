@@ -57,7 +57,7 @@ def _closing_title(title):
     return bool(_CLOSURE_ZH.fullmatch(re.sub(r'\s+', '', title)) or _CLOSURE_EN.fullmatch(' '.join(title.split())))
 
 
-def _closure_scaffold():
+def _closure_scaffold(*, legacy=False):
     return {
         'title': '总结与展望',
         'points': ['围绕研究问题回顾已经完成的工作，只归纳有正文依据的结果。',
@@ -66,6 +66,9 @@ def _closure_scaffold():
         'children': [
             {'title': '研究工作总结', 'children': [{'title': '已完成的主要工作'}, {'title': '已有依据的研究结论'}]},
             {'title': '局限与后续方向', 'children': [{'title': '研究局限'}, {'title': '后续研究方向'}]},
+        ] if legacy else [
+            {'title': '研究工作总结', 'children': []},
+            {'title': '局限与后续方向', 'children': []},
         ],
     }
 
@@ -77,11 +80,11 @@ def complete_generated_outline(advice):
     chapters = advice['outline']
     if any(_BACK_MATTER.fullmatch(normalize('NFKC', row['title']).strip()) for row in chapters):
         raise OutlineClosureError('Back matter is not a chapter of the thesis body')
-    if _closing_title(chapters[-1]['title']):
-        return advice, None
     positions = [i for i, row in enumerate(chapters) if _closing_title(row['title'])]
     if len(positions) == 1:
         i = positions[0]
+        if i == len(chapters) - 1:
+            return advice, None
         return {**advice, 'outline': chapters[:i] + chapters[i + 1:] + [chapters[i]]}, 'closing_moved'
     if positions or len(chapters) >= MAX_OUTLINE_CHAPTERS:
         raise OutlineClosureError('The closing chapter cannot be completed without rewriting the outline')
@@ -90,7 +93,7 @@ def complete_generated_outline(advice):
 
 def valid_outline_completion(value, advice):
     return (advice.get('schema_version') == 3 and
-            (value == 'closing_added' and advice['outline'][-1] == _closure_scaffold()
+            (value == 'closing_added' and advice['outline'][-1] in (_closure_scaffold(), _closure_scaffold(legacy=True))
              or value == 'closing_moved' and _closing_title(advice['outline'][-1]['title'])))
 
 
@@ -101,11 +104,25 @@ def _text(value, limit, empty=False):
 
 
 def validate_advice_input(payload):
-    if not isinstance(payload, dict) or set(payload) - {'outline_depth'} not in (
+    if not isinstance(payload, dict) or set(payload) - {'outline_depth', 'reference_structures'} not in (
             {'fields', 'sources'}, {'fields', 'sources', 'confirmed_conditions'}, {'fields', 'sources', 'require_paper_evidence'}):
         raise ValueError('Invalid writing guidance input')
     if 'outline_depth' in payload and (type(payload['outline_depth']) is not int or payload['outline_depth'] != 3):
         raise ValueError('Invalid outline depth')
+    if 'reference_structures' in payload:
+        structures = payload['reference_structures']
+        if payload.get('outline_depth') != 3 or not isinstance(structures,list) or len(structures)>3:
+            raise ValueError('Invalid reference structures')
+        for row in structures:
+            if (not isinstance(row,dict) or set(row) != {'title','headings','notes','truncated'} or
+                    type(row['truncated']) is not bool):
+                raise ValueError('Invalid paper structure')
+            _text(row['title'],200)
+            for key,limit,width in [('headings',100,85), ('notes',100,230)]:
+                if not isinstance(row[key],list) or len(row[key]) > limit:
+                    raise ValueError('Invalid structure list')
+                for line in row[key]:
+                    _text(line,width)
     fields, sources = payload['fields'], payload['sources']
     if not isinstance(fields, dict) or not set(FIELD_LIMITS) <= set(fields) <= set(FIELD_LIMITS) | {'outcome_type', 'completed_work'}:
         raise ValueError('Invalid writing fields')
@@ -115,7 +132,7 @@ def validate_advice_input(payload):
         _text(fields[key], limit, empty=True)
     if 'completed_work' in fields:
         _text(fields['completed_work'], 3000, empty=True)
-    if not (fields['title'].strip() or fields['direction'].strip()):
+    if not any(fields.get(key, '').strip() for key in ('title', 'direction', 'completed_work')):
         raise ValueError('A research topic is required')
     if not isinstance(sources, list) or len(sources) > 4:
         raise ValueError('Invalid source count')
@@ -222,8 +239,9 @@ def parse_advice(value, payload):
     if separated:
         result.update(schema_version=version, evidence=evidence)
 
-    def children(rows, level):
-        if not isinstance(rows, list) or not 1 <= len(rows) <= (4 if level == 2 else 3):
+    def children(rows, level, closing):
+        minimum = 0 if closing and level == 3 else 1
+        if not isinstance(rows, list) or not minimum <= len(rows) <= (4 if level == 2 else 3):
             raise AdviceSchemaMismatch('Every chapter and section must have nested headings')
         keys = {'title', 'children'} if level == 2 else {'title'}
         result = []
@@ -233,7 +251,7 @@ def parse_advice(value, payload):
             title = heading(row['title'])
             item = {'title': title}
             if level == 2:
-                item['children'] = children(row['children'], 3)
+                item['children'] = children(row['children'], 3, closing)
             result.append(item)
         if len({item['title'] for item in result}) != len(result):
             raise AdviceSchemaMismatch('Duplicate sibling headings')
@@ -253,7 +271,7 @@ def parse_advice(value, payload):
         item = {'title': heading(row['title']) if extra else text(row['title'], 80),
                 'points': [text(point, 240) for point in row['points']], **links(row)}
         if extra:
-            item['children'] = children(row['children'], 2)
+            item['children'] = children(row['children'], 2, _closing_title(item['title']))
         result['outline'].append(item)
     if extra and len({row['title'] for row in result['outline']}) != len(result['outline']):
         raise AdviceSchemaMismatch('Duplicate chapter titles')
@@ -277,6 +295,12 @@ def parse_generated_advice(value, payload):
     result = parse_advice(value, payload)
     if result.get('schema_version') != (3 if payload.get('outline_depth') == 3 else 2):
         raise AdviceSchemaMismatch('The model service returned an unexpected guidance schema')
+    # Only new advice is normalized. Saved advice keeps its original numbering.
+    if result.get('schema_version') == 3:
+        for chapter in result['outline']:
+            if _closing_title(chapter['title']):
+                for section in chapter['children']:
+                    section['children'] = []
     if payload.get('outline_depth') == 3 and payload.get('require_paper_evidence'):
         body_sources = {row['citation_id'] for row in payload['sources'] if is_body_source(row)}
         body_evidence = {row['id'] for row in result['evidence'] if row['citation_id'] in body_sources}

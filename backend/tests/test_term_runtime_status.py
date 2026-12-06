@@ -39,6 +39,10 @@ class TermRuntimeTests(unittest.TestCase):
     def test_old_results_are_unknown(self):
         self.assertEqual(summarize_terms({})['runtime']['status'], 'unknown')
 
+    def test_chinese_does_not_report_an_unchecked_new_term_count(self):
+        result = summarize_terms({'new_terms': [], 'runtime': {'new_term_detection_supported': False}})
+        self.assertIsNone(result['new_term_count'])
+
     def test_sample_and_severity_unchanged(self):
         result = summarize_terms({'similar_pairs': [{'severity': 'low'}] * 12})
         self.assertEqual(result['severity_counts'], {'low': 12})

@@ -21,7 +21,7 @@ async function main() {
     await page.getByPlaceholder('请输入用户名', { exact: true }).fill(username)
     await page.getByPlaceholder('请输入密码', { exact: true }).fill('acceptance-only-password')
     await page.locator('.login-form').getByRole('button', { name: '登录', exact: true }).click()
-    await page.getByRole('heading', { name: '写作需求', exact: true }).waitFor()
+    await page.getByRole('textbox', { name: '论文题目', exact: true }).waitFor()
     if (width <= 1080 && await page.getByRole('button', { name: '收起助手', exact: true }).isVisible()) await page.getByRole('button', { name: '收起助手', exact: true }).click()
     return { context, page }
   }
@@ -65,7 +65,7 @@ async function main() {
         await page.waitForFunction(() => !document.querySelector('.el-message'))
         await page.mouse.move(5, 65)
         await page.screenshot({ path: path.join(output, `screenshots/private-detail-${width}.png`), animations: 'disabled' })
-        await page.keyboard.press('Escape'); await page.locator('.knowledge-preview').waitFor({ state: 'hidden' })
+        await page.getByRole('button', {name:'返回资料列表'}).click(); await page.locator('.knowledge-preview').waitFor({ state: 'hidden' })
 
         student = await login(width, 'acceptance_student')
         assert.equal((await student.page.request.get(base + '/api/knowledge/resources/' + resource.id)).status(), 404)

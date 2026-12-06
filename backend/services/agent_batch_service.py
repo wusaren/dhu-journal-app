@@ -49,21 +49,46 @@ def _safe_artifact(path, batch, original=False):
     return candidate
 
 
+def _saved_modules(paper, batch):
+    raw = paper.details_json
+    if isinstance(raw, dict):
+        data = raw.get('data', raw)
+        if isinstance(data, dict):
+            modules = data.get('results', data)
+            if isinstance(modules, dict) and any(isinstance(v, dict) and 'checks' in v for v in modules.values()):
+                return modules
+    suffix = '_检查报告.txt'
+    if paper.report_path and str(paper.report_path).endswith(suffix):
+        path = _safe_artifact(str(paper.report_path)[:-len(suffix)] + '_result.json', batch)
+        if path and path.stat().st_size <= 20 * 1024 * 1024:
+            try:
+                data = json.loads(path.read_text(encoding='utf-8-sig'))
+                if isinstance(data, dict):
+                    data = data.get('data', data)
+                    result = data.get('results', data) if isinstance(data, dict) else None
+                    if isinstance(result, dict):
+                        return result
+            except (OSError, ValueError):
+                pass
+    return {}
+
+
+def explain_saved_batch(owner_id, batch_id, question):
+    from agent.batch_result_reader import render
+    batch = owned_batch(owner_id, batch_id)
+    papers = PaperCheckResult.query.filter_by(batch_job_id=batch.id).order_by(PaperCheckResult.id).limit(501).all()
+    if len(papers) > 500:
+        raise ValueError('此批次超过一次可解读的 500 篇，请查看批次明细。')
+    return render(batch, papers, question, lambda paper: _saved_modules(paper, batch))
+
+
 def _paper_rows(batch):
     papers = PaperCheckResult.query.filter_by(batch_job_id=batch.id).order_by(PaperCheckResult.id).limit(501).all()
     if len(papers) > 500:
         raise ValueError('首版报告每批最多读取500篇，请先拆分批次；不会返回截断的全批次统计。')
     rows = []
     for p in papers:
-        checks = module_checks(p.details_json)
-        if checks is None and p.report_path and str(p.report_path).endswith('_检查报告.txt'):
-            # The legacy detector stores only a summary in details_json and writes a sibling result JSON.
-            path = _safe_artifact(str(p.report_path)[:-len('_检查报告.txt')] + '_result.json', batch)
-            if path and path.stat().st_size <= 20 * 1024 * 1024:
-                try:
-                    checks = module_checks(json.loads(path.read_text(encoding='utf-8-sig')))
-                except (OSError, ValueError):
-                    checks = None
+        checks = module_checks(_saved_modules(p, batch))
         rows.append({'paper_id': p.id, 'filename': p.original_filename or '', 'check_status': p.check_status,
                      'pass_rate': p.pass_rate, 'module_checks': checks,
                      'original_available': bool(_safe_artifact(p.original_path, batch, original=True)),

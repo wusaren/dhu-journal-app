@@ -63,6 +63,27 @@ class ConversationStore(AgentTaskStore):
             rows = db.execute('SELECT speaker,body,at,request_id FROM agent_messages WHERE conversation=? ORDER BY at DESC LIMIT 100', (key,)).fetchall()
         return [{**dict(row), 'body': json.loads(row['body'])} for row in reversed(rows)]
 
+    def last_format_page(self, owner, role, key, reference):
+        with self._connect() as db:
+            row = db.execute("""SELECT a.body, json_extract(u.body, '$.text') AS question
+                FROM agent_conversations c JOIN agent_messages a ON a.conversation=c.id
+                JOIN agent_messages u ON u.conversation=c.id AND u.request_id=a.request_id AND u.speaker='user'
+                WHERE c.owner=? AND c.role=? AND c.id=? AND a.speaker='agent'
+                ORDER BY a.at DESC, a.rowid DESC LIMIT 1""", (str(owner), role, key)).fetchone()
+        body = json.loads(row['body']) if row else {}
+        if (body.get('report_run') == reference and body.get('routed_by') == 'single_report_read'
+                and body.get('success') is True and body.get('read_only_reference') is True):
+            return {'cursor': body.get('format_page'), 'question': row['question'], 'answer': body.get('answer', '')}
+
+    def last_advice_chapters(self, owner, role, key, version):
+        with self._connect() as db:
+            row = db.execute("""SELECT json_extract(m.body,'$.advice_focus') FROM agent_messages m
+                JOIN agent_conversations c ON c.id=m.conversation
+                WHERE c.owner=? AND c.role=? AND c.id=? AND m.speaker='agent'
+                ORDER BY m.at DESC, m.rowid DESC LIMIT 1""", (str(owner), role, key)).fetchone()
+        focus = json.loads(row[0]) if row and row[0] else {}
+        return focus.get('chapters', []) if focus.get('version') == version else []
+
     def task_turns(self, owner, role, key, paper_task_id):
         self.get(owner, role, key)
         with self._connect() as db:

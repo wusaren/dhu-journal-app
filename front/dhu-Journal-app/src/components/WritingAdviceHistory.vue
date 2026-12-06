@@ -1,7 +1,7 @@
 <template>
   <el-drawer v-model="visible" title="写作建议历史" class="writing-advice-history" size="min(1040px, 100vw)" append-to-body :close-on-click-modal="!deleting" :close-on-press-escape="!deleting" :show-close="!deleting">
     <div class="advice-history-shell">
-      <div class="history-toolbar"><el-button v-if="selectedId" text :icon="ArrowLeft" :disabled="deleting" @click="back">返回建议列表</el-button><span v-else class="history-count">当前账号 · {{ total }} 条记录</span><div class="history-tools"><el-tooltip content="刷新当前记录或列表"><el-button :icon="Refresh" :disabled="deleting" :loading="loading || detailLoading" aria-label="刷新建议历史" @click="selectedId ? openRecord(selectedId) : load()" /></el-tooltip><el-tooltip v-if="detail" content="复制历史建议"><el-button :icon="DocumentCopy" aria-label="复制历史建议" @click="copy" /></el-tooltip><el-tooltip v-if="detail" content="下载 Markdown"><el-button :icon="Download" aria-label="下载历史建议" @click="downloadWritingAdvice(detail.result)" /></el-tooltip><el-tooltip v-if="detail" content="删除这条历史"><el-button :icon="Delete" :loading="deleting" aria-label="删除当前历史建议" @click="remove(detail.id, detail.fields.title || detail.fields.direction)" /></el-tooltip></div></div>
+      <div class="history-toolbar"><el-button v-if="selectedId" text :icon="ArrowLeft" :disabled="deleting" @click="back">返回建议列表</el-button><span v-else class="history-count">当前账号 · {{ total }} 条记录</span><div class="history-tools"><el-tooltip content="刷新当前记录或列表"><el-button :icon="Refresh" :disabled="deleting" :loading="loading || detailLoading" aria-label="刷新建议历史" @click="selectedId ? openRecord(selectedId) : load()" /></el-tooltip><el-tooltip v-if="detail" content="复制历史建议"><el-button :icon="DocumentCopy" aria-label="复制历史建议" @click="copy" /></el-tooltip><el-tooltip v-if="detail" content="下载 Markdown"><el-button :icon="Download" aria-label="下载历史建议" @click="downloadWritingAdvice(detail.result)" /></el-tooltip><el-tooltip v-if="detail" content="删除这条历史"><el-button :icon="Delete" :loading="deleting" aria-label="删除当前历史建议" @click="remove(detail.id, writingAdviceSubject(detail.fields))" /></el-tooltip></div></div>
       <el-alert v-if="operationError" :title="operationError" type="error" :closable="false" class="history-error" />
       <template v-if="!selectedId">
         <form class="history-filters" @submit.prevent="search"><el-input v-model="query" maxlength="200" clearable placeholder="搜索主题、专业或方向" aria-label="搜索写作建议历史" @clear="search" /><el-button :icon="Search" native-type="submit" :disabled="deleting">查询</el-button></form>
@@ -18,9 +18,9 @@
         <el-skeleton v-if="detailLoading" :rows="7" animated />
         <el-alert v-else-if="detailError" :title="detailError" type="error" :closable="false" />
         <div v-else-if="detail" class="saved-advice-detail">
-          <h2>{{ detail.fields.title || detail.fields.direction }}</h2><div class="history-dates"><span>生成 {{ adviceTime(detail.result.generated_at) }}</span><span>保存 {{ adviceTime(detail.saved_at) }}</span></div>
-          <div class="history-use"><el-button :icon="ArrowRight" :disabled="deleting" @click="emit('useAdvice', detail)">用于论文检测</el-button></div>
-          <details class="saved-requirements" open><summary>生成时需求</summary><dl><div><dt>专业</dt><dd>{{ detail.fields.discipline || '未填写' }}</dd></div><div><dt>研究方向</dt><dd>{{ detail.fields.direction || '未填写' }}</dd></div><div v-if="detail.fields.completed_work !== undefined"><dt>已完成的工作</dt><dd>{{ detail.fields.completed_work || '未填写' }}</dd></div><div><dt>具体需求</dt><dd>{{ detail.fields.requirements || '未填写' }}</dd></div></dl></details>
+          <h2>{{ writingAdviceSubject(detail.fields) }}</h2><div class="history-dates"><span>生成 {{ adviceTime(detail.result.generated_at) }}</span><span>保存 {{ adviceTime(detail.saved_at) }}</span></div>
+          <div class="history-use"><el-button :icon="ChatDotRound" :disabled="deleting" @click="emit('discuss', detail.result)">询问这份建议</el-button><el-button :icon="ArrowRight" :disabled="deleting" @click="emit('useAdvice', detail)">用于论文检测</el-button></div>
+          <details class="saved-requirements" open><summary>生成时需求</summary><dl><div><dt>专业</dt><dd>{{ detail.fields.discipline || '未填写' }}</dd></div><div><dt>研究方向</dt><dd>{{ detail.fields.direction || '未填写' }}</dd></div><div v-if="detail.fields.completed_work !== undefined"><dt>研究内容与关键技术</dt><dd>{{ detail.fields.completed_work || '未填写' }}</dd></div><div><dt>论文结构问题</dt><dd>{{ detail.fields.requirements || '未填写' }}</dd></div></dl></details>
           <el-tabs v-model="detailTab" class="saved-advice-tabs"><el-tab-pane label="写作建议" name="advice"><WritingAdviceContent :key="detail.id" :result="detail.result" historical /></el-tab-pane><el-tab-pane label="关联检测" name="checks"><WritingAdviceChecks v-if="detailTab === 'checks'" :key="detail.id" :advice-id="detail.id" @open="emit('checkHistory', $event)" /></el-tab-pane></el-tabs>
         </div>
       </template>
@@ -31,13 +31,13 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowLeft, ArrowRight, Clock, Delete, DocumentCopy, Download, Refresh, Search, View } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowRight, ChatDotRound, Clock, Delete, DocumentCopy, Download, Refresh, Search, View } from '@element-plus/icons-vue'
 import { writingRequirementsService as writing, type SavedWritingAdvice, type WritingAdviceHistoryItem } from '@/api/writingRequirementsService'
-import { adviceTime, downloadWritingAdvice, writingAdviceMarkdown } from '@/api/writingAdviceUi'
+import { writingAdviceSubject, adviceTime, downloadWritingAdvice, writingAdviceMarkdown } from '@/api/writingAdviceUi'
 import WritingAdviceContent from './WritingAdviceContent.vue'
 import WritingAdviceChecks from './WritingAdviceChecks.vue'
 const props = defineProps<{ modelValue: boolean; initialId?: string }>()
-const emit = defineEmits<{ 'update:modelValue': [value: boolean]; deleted: [id: string]; useAdvice: [advice: SavedWritingAdvice]; checkHistory: [reference: string] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean]; deleted: [id: string]; useAdvice: [advice: SavedWritingAdvice]; discuss: [result: SavedWritingAdvice['result']]; checkHistory: [reference: string] }>()
 const visible = computed({ get: () => props.modelValue, set: value => { if (!deleting.value) emit('update:modelValue', value) } })
 const items = ref<WritingAdviceHistoryItem[]>([]), total = ref(0), page = ref(1), query = ref(''), appliedQuery = ref('')
 const loading = ref(false), listError = ref(''), selectedId = ref(''), detail = ref<SavedWritingAdvice | null>(null), detailLoading = ref(false), detailError = ref('')

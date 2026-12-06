@@ -8,9 +8,10 @@ import os
 import time
 
 from agent.role_policy import can_use_intent
+from agent.decision import CHECK_ACTIONS
 
 
-CHECK_TOOLS = {"format_check", "term_check"}
+CHECK_TOOLS = frozenset(CHECK_ACTIONS)
 READ_TOOLS = {"get_result_details"}
 BATCH_TOOLS = {'list_batches', 'get_batch_analysis', 'export_batch_report'}
 WORK_TOOLS = {'start_batch_format', 'start_pdf_extract', 'get_work_status', 'cancel_work'}

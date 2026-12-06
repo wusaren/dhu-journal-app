@@ -52,6 +52,21 @@ class GrantTests(unittest.TestCase):
 
 
 class DynamicRunTests(unittest.IsolatedAsyncioTestCase):
+    async def test_structure_file_followup_preserves_scope(self):
+        data = {**payload(), 'allowed_checks': ['structure_check', 'numeric_check'], 'available_files': []}
+        state = {'kind': 'check', 'goal': '检查章节组织', 'scope_source': 'current_message', 'requested_checks': ['structure_check']}
+        pending = DynamicRun(data)
+        pending.apply_turn_state(state)
+        self.assertEqual(pending.context['pending_task']['missing_slots'], ['file'])
+        run = DynamicRun({**data, 'available_files': payload()['available_files'],
+                          'context': pending.context}, lambda *args: {'success': True, 'data': {
+                              'knowledge_structure': {'message': '参照论文不足。', 'references': []}}})
+        run.apply_turn_state({**state, 'scope_source': 'pending_task'})
+        self.assertFalse((await run.check('numeric_check', 7))['success'])
+        self.assertEqual((await run.check('structure_check', 7))['overview'], '参照论文不足。')
+        self.assertEqual(list(run.results), ['structure_check'])
+        self.assertIn('未配对不代表一致', compact_observation({'success': True, 'data': {'comparison': {'summary': {'matched': 0}}}})['overview'])
+
     async def test_unrelated_reply_does_not_complete_cached_partial_task(self):
         data = payload()
         data.update({"previous_file_id": 7, "previous_results": {
@@ -201,7 +216,7 @@ class BusinessSessionTests(unittest.TestCase):
         query = types.SimpleNamespace(get=self.db_records.get)
         self.save_calls = []
 
-        def save(file, format_profile='master_thesis'):
+        def save(file, format_profile='master_thesis', owner=None):
             self.assertEqual(format_profile, 'master_thesis')
             self.save_calls.append(file.filename)
             return self.db_records[7]
@@ -453,14 +468,16 @@ class JiuwenRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_clarification_tool_schema_has_enum_slots_and_persists_waiting(self):
         from openjiuwen.core.runner import Runner
 
-        run = DynamicRun(payload())
+        run = DynamicRun({**payload(), 'allowed_checks': ['format_check', 'term_check', 'structure_check', 'numeric_check']})
         agent, tool_ids = build_react_agent(run, "offline-test-key")
         try:
-            info = next(item for item in await agent.ability_manager.list_tool_info() if item.name == "ask_user")
+            tools = await agent.ability_manager.list_tool_info()
+            self.assertTrue({'structure_check', 'numeric_check'} <= {item.name for item in tools})
+            info = next(item for item in tools if item.name == "ask_user")
             props = info.parameters["properties"]
             self.assertIn("task_type", props["missing_slots"]["items"]["enum"])
             self.assertNotIn("check_type", props["missing_slots"]["items"]["enum"])
-            self.assertEqual(set(props["requested_checks"]["items"]["enum"]), {"format_check", "term_check"})
+            self.assertEqual(set(props["requested_checks"]["items"]["enum"]), {"format_check", "term_check", "structure_check", "numeric_check"})
             tool_id = next(item for item in tool_ids if item.endswith("-ask_user"))
             item = Runner.resource_mgr.get_tool(tool_id=tool_id)
             if hasattr(item, "__await__"):

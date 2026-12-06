@@ -92,7 +92,7 @@ async function main() {
       }
       try {
         await page.goto(base + '/degree-papers?role=student&view=check', { waitUntil: 'networkidle' })
-        await page.getByRole('heading', { name: '论文检测', exact: true }).waitFor()
+        await page.getByRole('region', { name: '单篇论文检测', exact: true }).waitFor()
         await page.locator('.thesis-detector input[type=file]').setInputFiles({ name: '人工验收论文.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from('Synthetic document; HTTP detector mocked') })
         await selectScope(scope)
         await run()
@@ -181,7 +181,7 @@ async function main() {
         await dialog.waitFor({ state: 'hidden' })
 
         await page.getByRole('tab', { name: '导师', exact: true }).click()
-        await page.getByRole('heading', { name: '论文检测', exact: true }).waitFor()
+        await page.getByRole('region', { name: '单篇论文检测', exact: true }).waitFor()
         mode = 'passed'; await run()
         assert.equal(await rows().count(), 1)
         assert.equal(await page.getByRole('tab', { name: '术语检测', exact: true }).count(), 0)
